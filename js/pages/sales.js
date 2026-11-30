@@ -89,6 +89,24 @@ export default {
         ? `${fmtNum(s.lines - s.withTime)} line(s) have no sale time. They still count, but not in hourly sales.`
         : 'No sale time found (column "Sale Date Time"). Sales will be saved, but hourly sales analysis won\'t include them.');
       if (s.noMobile) warnings.push(`${fmtNum(s.noMobile)} line(s) have no mobile number. They still count as sales, but not as a customer.`);
+      // new billing software: which store is this file for?
+      const nk = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const whRow = state.warehouses.find((w) => String(w.id) === wh);
+      const fileStores = (s.stores || []).map(([n]) => n);
+      let storeBad = false, rememberStore = null;
+      if (fileStores.length) {
+        const other = state.warehouses.find((w) => String(w.id) !== wh && w.ext_name && fileStores.some((f) => nk(f) === nk(w.ext_name)));
+        if (whRow?.ext_name && !fileStores.every((f) => nk(f) === nk(whRow.ext_name))) {
+          storeBad = true;
+          warnings.unshift(`<b>Wrong warehouse?</b> This file is for <b>${esc(fileStores.join(', '))}</b>, but ${esc(warehouseName(wh))} is
+            "<b>${esc(whRow.ext_name)}</b>" in the new software.${other ? ` It looks like <b>${esc(other.name)}</b>'s file.` : ''}`);
+        } else if (other) {
+          storeBad = true;
+          warnings.unshift(`<b>Wrong warehouse?</b> This file is for <b>${esc(fileStores.join(', '))}</b>, which is <b>${esc(other.name)}</b> in the app.`);
+        } else if (!whRow?.ext_name && fileStores.length === 1) {
+          rememberStore = fileStores[0];
+        }
+      }
       const recentDays = s.perDay.slice(-7);
 
       work.innerHTML = `
@@ -99,7 +117,13 @@ export default {
           <div><span>Sale lines</span><b>${fmtNum(s.lines)}</b></div>
           <div><span>Bills</span><b>${fmtNum(s.bills)}</b></div>
           <div><span>Different medicines</span><b>${fmtNum(s.medicines)}</b></div>
+          ${s.amount ? `<div><span>Sales ₹</span><b>${fmtNum(s.amount)}</b></div>` : ''}
         </div>
+        ${s.newFormat ? `<div class="note">New billing software file:
+          ₹ taken from <b>${esc(s.amountColumn || '—')}</b>${s.cancelled ? ` · <b>${fmtNum(s.cancelled)}</b> cancelled line(s) left out (₹${fmtNum(s.cancelledAmt)})` : ''}
+          ${fileStores.length ? ` · store in file: <b>${esc(fileStores.join(', '))}</b>` : ''}
+          ${rememberStore ? `<br><span class="small">"${esc(rememberStore)}" will be remembered as ${esc(warehouseName(wh))}'s name in the new software, so a file for another store is caught next time.</span>` : ''}
+          ${s.withSku ? `<br><span class="small">Item codes (SKU) are saved with each medicine for linking to the old eVital medicines.</span>` : ''}</div>` : ''}
         ${warnings.map((w) => `<div class="note warn">${w}</div>`).join('')}
         <details><summary>Lines per day (last ${recentDays.length} days in the file)</summary>
           <table class="tbl compact"><tr><th>Date</th><th class="num">Lines</th></tr>
@@ -115,6 +139,9 @@ export default {
 
       $('#cancel', el).onclick = () => { work.innerHTML = ''; fileInput.value = ''; };
       $('#save', el).onclick = async () => {
+        if (storeBad && !(await confirmBox({ title: 'This file may be for another store', danger: true,
+          html: `<p>The file says <b>${esc(fileStores.join(', '))}</b>. You picked <b>${esc(warehouseName(wh))}</b>.</p><p>Only continue if you are sure.</p>`,
+          ok: 'Upload anyway' }))) return;
         const ok = await confirmBox({
           title: 'Save these sales?',
           html: `<p>You are uploading <b>${fmtNum(s.lines)} lines</b> (${fmtDate(s.firstDate)} → ${fmtDate(s.lastDate)}) to</p>
@@ -122,6 +149,10 @@ export default {
           ok: `Yes, save to ${warehouseName(wh)}`,
         });
         if (!ok) return;
+        if (rememberStore) {
+          try { await sb.rpc('set_warehouse_ext_name', { p_warehouse_id: Number(wh), p_name: rememberStore }).then(check); if (whRow) whRow.ext_name = rememberStore; }
+          catch { /* not essential */ }
+        }
         await save(file.name, wh, parsed.rows);
       };
     }

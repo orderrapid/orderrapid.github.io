@@ -14,7 +14,12 @@ export const COLUMNS = {
     name:   ['medicinesname', 'medicinename', 'itemname', 'productname', 'medicine'],
     pack:   ['packsize', 'pack'],
     qty:    ['totalquantitystrip', 'totalquantity', 'quantity', 'qty', 'qtystrip'],
-    amount: ['totalinvoiceamount', 'invoiceamount', 'amount', 'netamount'],
+    // new software: "Item Amount" is the line value; its "Total Invoice Amount" is the whole bill, repeated on every line
+    amount: ['itemamount', 'lineamount', 'netitemamount', 'totalinvoiceamount', 'invoiceamount', 'amount', 'netamount'],
+    status: ['orderstatus', 'billstatus', 'invoicestatus', 'status'],
+    store:  ['storedarkstore', 'store', 'storename', 'darkstore', 'branch'],
+    sku:    ['itemcodeskuid', 'itemcode', 'skuid', 'sku', 'productcode'],
+    loose:  ['quantityloose', 'qtyloose', 'looseqty', 'loosequantity'],
   },
   stock: {
     name:  ['medicinesname', 'medicinename', 'itemname', 'productname', 'medicine'],
@@ -190,29 +195,62 @@ function cleanMobile(v) {
 // Skip the "-" totals line and fully blank lines.
 const isJunk = (name) => name === '' || name === '-' || /^total/i.test(name);
 
+// New software: "Shelcal 500 Tablet | For Bones, Joints …" -> "Shelcal 500 Tablet"
+export function cleanName(n) {
+  const t = String(n ?? '');
+  return t.includes('|') ? t.split('|')[0].trim() : t.trim();
+}
+
+// New software pack wording -> the item master's style, plus loose units per strip:
+// "strip of 10 tablets" -> "10 Tablet" (10), "tube of 25 gm Cream" -> "25 Gm" (1), "bottle of 100 ml Syrup" -> "100 Ml" (1)
+const UNIT = { tablet: 'Tablet', tablets: 'Tablet', tab: 'Tablet', tabs: 'Tablet', capsule: 'Capsule', capsules: 'Capsule', cap: 'Capsule', caps: 'Capsule',
+  ml: 'Ml', gm: 'Gm', g: 'Gm', gms: 'Gm', gram: 'Gm', grams: 'Gm', kg: 'Kg', mg: 'Mg', l: 'Ltr', ltr: 'Ltr', litre: 'Ltr', liter: 'Ltr' };
+export function cleanPack(p) {
+  const t = String(p ?? '').trim();
+  const m = t.match(/^\s*([a-z]+)s?\s+of\s+([\d.]+)\s*([a-z]+)?/i);
+  if (!m) return { pack: t, perStrip: null };
+  const box = m[1].toLowerCase(), qty = Number(m[2]), u = (m[3] || '').toLowerCase();
+  const rest = t.slice(m.index + m[0].length - (m[3] || '').length).toLowerCase();   // e.g. "chewable tablets"
+  const unit = /\btab(let)?s?\b/.test(rest) ? 'Tablet' : /\bcap(sule)?s?\b/.test(rest) ? 'Capsule'
+    : UNIT[u] || (u ? u[0].toUpperCase() + u.slice(1).replace(/s$/, '') : '');
+  const countable = unit === 'Tablet' || unit === 'Capsule';
+  return { pack: `${m[2]}${unit ? ' ' + unit : ''}`, perStrip: countable && ['strip', 'box', 'packet', 'pack', 'blister'].includes(box) ? qty : 1 };
+}
+
 export function parseSales(rows) {
   const { headerRow, map } = findColumns(rows, 'sales');
   const out = [];
   const problems = [];
-  let first = null, last = null, noMobile = 0, withTime = 0;
-  const bills = new Set(), medicines = new Set(), days = new Map();
+  let first = null, last = null, noMobile = 0, withTime = 0, cancelled = 0, cancelledAmt = 0, withSku = 0;
+  const bills = new Set(), medicines = new Set(), days = new Map(), stores = new Map();
 
   for (let r = headerRow + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const n = text(row[map.name]);
     if (isJunk(n) && !row[map.bill]) continue;
+    // cancelled bills are not sales
+    if (map.status !== undefined && /cancel|void|reject/i.test(text(row[map.status]))) {
+      cancelled++; cancelledAmt += toNumber(row[map.amount]) || 0;
+      continue;
+    }
+    if (map.store !== undefined) { const st = text(row[map.store]); if (st) stores.set(st, (stores.get(st) || 0) + 1); }
     const d = toISODate(row[map.date]);
     const b = text(row[map.bill]);
-    const q = toNumber(row[map.qty]);
+    const cp = cleanPack(row[map.pack]);
+    let q = toNumber(row[map.qty]);
+    const loose = map.loose !== undefined ? toNumber(row[map.loose]) : null;
+    if (q !== null && loose > 0) q = Math.round((q + loose / (cp.perStrip || 1)) * 100) / 100;
     // time from the Sale Date Time column; if there isn't one, from the Date cell itself
     const t = toTime(map.time !== undefined ? row[map.time] : row[map.date]);
     const rec = {
-      d, b, n, t,
+      d, b, n: cleanName(n), t,
       m: map.mobile !== undefined ? cleanMobile(row[map.mobile]) : '',
-      p: text(row[map.pack]),
+      p: cp.pack,
       q,
       a: map.amount !== undefined ? toNumber(row[map.amount]) : null,
     };
+    if (map.sku !== undefined && text(row[map.sku])) { rec.k = text(row[map.sku]); withSku++; }
+    if (cp.perStrip) rec.l = cp.perStrip;
     if (!d || !b || !n || q === null) {
       if (problems.length < 50) problems.push({ row: r + 1, why: !d ? 'date not readable' : !b ? 'no bill number' : !n ? 'no medicine name' : 'quantity not a number', value: row });
       else problems.length++;
@@ -233,6 +271,10 @@ export function parseSales(rows) {
       lines: out.length, bills: bills.size, medicines: medicines.size, days: days.size,
       firstDate: first, lastDate: last, noMobile, withTime, problems: problems.length,
       perDay: [...days.entries()].sort(),
+      cancelled, cancelledAmt: Math.round(cancelledAmt * 100) / 100, withSku, stores: [...stores.entries()],
+      amount: Math.round(out.reduce((t, x) => t + (x.a || 0), 0) * 100) / 100,
+      newFormat: map.sku !== undefined || map.status !== undefined,
+      amountColumn: map.amount === undefined ? null : rows[headerRow][map.amount],
     },
     problems: problems.slice(0, 50),
     headerRow,
