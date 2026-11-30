@@ -241,3 +241,6 @@ details.note summary { color: var(--ink); }
 .pill.tag-dup, .chip.tag-dup.on { background: #fff1d6; color: #8a5a00; border-color: #f2d391; }
 .admin-note { font-size: .8rem; color: #4b2a8a; margin-top: 2px; }
 .linkbtn.inline { display: inline; margin: 0 0 0 4px; }
+/* Home: clickable stat */
+a.link-stat { display: block; text-decoration: none; color: inherit; cursor: pointer; }
+a.link-stat:hover { outline: 2px solid var(--line); }

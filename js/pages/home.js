@@ -1,4 +1,5 @@
-import { sb, check, state, isRole } from '../db.js';
+import { sb, check, state, isRole, rememberWarehouse } from '../db.js';
+import { fmtH } from '../tat.js';
 import { esc, fmtDate, fmtDateTime, fmtNum, todayISO, daysBetween } from '../ui.js';
 
 export default {
@@ -11,6 +12,10 @@ export default {
       isRole('admin') ? sb.from('items_to_check').select('id', { count: 'exact', head: true }) : Promise.resolve({ count: null }),
     ]);
     const space = isRole('admin') ? await sb.rpc('db_space').then(check).catch(() => null) : null;
+    // medicines ordered > 24 h ago with nothing in the purchases yet (also settles arrivals)
+    const na = await sb.rpc('not_arrived', { p_warehouse_id: null }).then(check).catch(() => null);
+    const late = {};
+    for (const x of na?.lines || []) (late[x.wh] ||= []).push(x);
     const lastStock = {};
     for (const s of stockUps) if (!lastStock[s.warehouse_id]) lastStock[s.warehouse_id] = s.created_at;
     const today = todayISO();
@@ -28,6 +33,14 @@ export default {
               <span class="value">${w.last_date ? fmtDate(w.last_date) : 'Nothing yet'}</span>
               ${behind > 1 ? `<span class="hint">${behind - 1} day${behind - 1 === 1 ? '' : 's'} missing</span>` : ''}
             </div>
+            ${na ? (() => {
+              const l = late[w.warehouse_id] || [];
+              const oldest = l.length ? (Date.now() - Date.parse(l[0].placed)) / 3600000 : 0;
+              return `<a class="stat ${l.length ? 'bad' : 'good'} link-stat" href="#/orders" data-wh="${w.warehouse_id}">
+                <span class="label">Not arrived within ${fmtH(Number(na.hours))}</span>
+                <span class="value">${l.length ? `${l.length} medicine${l.length === 1 ? '' : 's'}` : 'None'}</span>
+                ${l.length ? `<span class="hint">oldest waiting ${fmtH(oldest)}${na.upto?.[w.warehouse_id] ? ` · purchases up to ${fmtDateTime(na.upto[w.warehouse_id])}` : ''}</span>` : ''}</a>`;
+            })() : ''}
             <div class="stat">
               <span class="label">Stock last counted</span>
               <span class="value">${lastStock[w.warehouse_id] ? fmtDateTime(lastStock[w.warehouse_id]) : 'Nothing yet'}</span>
@@ -51,7 +64,10 @@ export default {
           ${isRole('admin') ? `<li><a href="#/items">Item master</a> — ${toCheck.count ? `<b>${toCheck.count} items</b> have no conversion or a conversion that looks wrong.` : 'loose-per-strip conversions.'}</li>
           <li><a href="#/users">Users</a> — approve new sign-ups, set roles, reset passwords.</li>` : ''}
         </ul>
-        <p class="muted small">Coming next: purchase upload and the overstock report (repeat orders, duplicate codes, pack sizes).</p>
       </div>`;
+    el.querySelectorAll('a.link-stat').forEach((a) => (a.onclick = () => {
+      rememberWarehouse(a.dataset.wh);
+      try { sessionStorage.setItem('ordersTab', 'late'); } catch { /* storage blocked */ }
+    }));
   },
 };

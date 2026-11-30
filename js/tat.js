@@ -32,8 +32,13 @@ export async function drawTat(view, warehouseId) {
   $('#tt', view).onchange = (e) => { F.to = e.target.value || F.to; drawTat(view, warehouseId); };
   $('#tall', view).onchange = (e) => { F.all = e.target.checked; drawTat(view, warehouseId); };
 
-  let d;
-  try { d = await sb.rpc('tat_report', { p_warehouse_id: F.all ? null : Number(warehouseId), p_from: F.from, p_to: F.to }).then(check); }
+  let d, sp = null;
+  try {
+    [d, sp] = await Promise.all([
+      sb.rpc('tat_report', { p_warehouse_id: F.all ? null : Number(warehouseId), p_from: F.from, p_to: F.to }).then(check),
+      sb.rpc('team_speed', { p_warehouse_id: F.all ? null : Number(warehouseId), p_from: F.from, p_to: F.to }).then(check).catch(() => null),
+    ]);
+  }
   catch (e) { $('#tout', view).innerHTML = `<div class="note error">${esc(e.message)}</div>`; return; }
   const T = Number(d.target), B = Number(d.bounce_target), now = new Date().toISOString();
   const whLabel = F.all ? 'All warehouses' : warehouseName(warehouseId);
@@ -67,10 +72,12 @@ export async function drawTat(view, warehouseId) {
   // ----- D. bounce follow-up -----
   const bounces = d.bounces.map((b) => ({
     ...b,
-    follow: b.re_at ? Math.max(0, hoursBetween(b.at, b.re_at)) : null,
-    pending: b.re_at ? null : hoursBetween(b.at, now),
+    // bought from another distributor: nothing to re-order
+    follow: b.other ? null : b.re_at ? Math.max(0, hoursBetween(b.at, b.re_at)) : null,
+    pending: b.other || b.re_at || !b.at ? null : hoursBetween(b.at, now),
   }));
-  const done = bounces.filter((b) => b.follow !== null), pend = bounces.filter((b) => b.follow === null).sort((a, b) => b.pending - a.pending);
+  const done = bounces.filter((b) => b.follow !== null), pend = bounces.filter((b) => b.pending !== null).sort((a, b) => b.pending - a.pending);
+  const elsewhere = bounces.filter((b) => b.other);
   const byPerson = new Map();
   for (const b of done) {
     const k = b.re_by || '—';
@@ -117,6 +124,7 @@ export async function drawTat(view, warehouseId) {
       <div><span>Re-ordered</span><b>${fmtNum(done.length)}</b></div>
       <div><span>Average follow-up</span><b>${fmtH(avg(done.map((b) => b.follow)))}</b></div>
       <div><span>Within ${fmtH(B)}</span><b>${done.length ? `${Math.round((100 * done.filter((b) => b.follow <= B).length) / done.length)}%` : '—'}</b></div>
+      <div><span>Bought from another distributor</span><b>${fmtNum(elsewhere.length)}</b></div>
       <div><span>Not re-ordered yet</span><b class="${pend.length ? 'bounce-text' : ''}">${fmtNum(pend.length)}</b></div>
     </div>
     <h4>Not re-ordered yet</h4>
@@ -128,7 +136,18 @@ export async function drawTat(view, warehouseId) {
     </table></div>` : '<p class="muted">Every bounced medicine has been ordered again. 👍</p>'}
     ${byPerson.size ? `<h4>Re-ordered by</h4><table class="tbl compact"><tr><th>Team member</th><th class="num">Re-orders</th><th class="num">Average follow-up</th><th class="num">Within ${fmtH(B)}</th></tr>
       ${[...byPerson].sort((a, b) => avg(a[1]) - avg(b[1])).map(([p, xs]) => `<tr><td>${esc(p)}</td><td class="num">${xs.length}</td><td class="num">${fmtH(avg(xs))}</td>
-        <td class="num">${Math.round((100 * xs.filter((x) => x <= B).length) / xs.length)}%</td></tr>`).join('')}</table>` : ''}`;
+        <td class="num">${Math.round((100 * xs.filter((x) => x <= B).length) / xs.length)}%</td></tr>`).join('')}</table>` : ''}
+
+    <h3>Team ordering speed (Admin order sheet → ordered)</h3>
+    ${sp && sp.uploads.length ? `
+      <p class="muted small">From the moment an Admin order sheet is uploaded to when each medicine on it is ordered.</p>
+      ${sp.people.length ? `<table class="tbl compact"><tr><th>Ordered by</th><th class="num">Medicines</th><th class="num">Average</th><th class="num">Slowest</th></tr>
+        ${sp.people.map((p) => `<tr><td>${esc(p.by)}</td><td class="num">${fmtNum(p.lines)}</td><td class="num"><b>${fmtH(Number(p.avg_h))}</b></td><td class="num">${fmtH(Number(p.max_h))}</td></tr>`).join('')}</table>` : ''}
+      <div class="scroll"><table class="tbl compact"><tr><th>Sheet uploaded</th>${F.all ? '<th>Warehouse</th>' : ''}<th>By</th><th class="num">Medicines</th><th class="num">Ordered</th><th class="num">Average</th><th class="num">Last one ordered</th></tr>
+        ${sp.uploads.map((u) => `<tr><td class="nowrap">${timeOf(u.at)}</td>${F.all ? `<td>${esc(warehouseName(u.wh))}</td>` : ''}<td>${esc(u.by || '')}</td>
+          <td class="num">${fmtNum(u.lines)}</td><td class="num">${fmtNum(u.ordered)}${u.ordered < u.lines ? ` <span class="warn-text">(${u.lines - u.ordered} not yet)</span>` : ''}</td>
+          <td class="num">${u.avg_h == null ? '—' : fmtH(Number(u.avg_h))}</td><td class="num">${u.last ? `${timeOf(u.last)} (${fmtH(Number(u.max_h))})` : '—'}</td></tr>`).join('')}</table></div>`
+      : '<p class="muted">No Admin order sheets uploaded in these dates.</p>'}`;
 
   $$('#tout tr.click', view).forEach((tr) => (tr.onclick = () => {
     const name = tr.dataset.d, os = orders.filter((o) => (o.dist || '—') === name).reverse();
@@ -160,7 +179,7 @@ export async function drawTat(view, warehouseId) {
       'Waiting (h)': o.waiting === null ? '' : +o.waiting.toFixed(1), 'Bounced lines': o.bounced })),
     Bounces: bounces.map((b) => ({ Medicine: b.item, 'Pack Size': b.pack, Warehouse: warehouseName(b.wh), 'Bounced by': b.dist, Order: b.no,
       'Short (strips)': Number(b.short), 'Bounce recorded': b.at ? timeOf(b.at) : '', 'Re-ordered': b.re_at ? timeOf(b.re_at) : 'Not yet',
-      'Re-order no.': b.re_no || '', 'Re-ordered from': b.re_dist || '', 'Re-ordered by': b.re_by || '',
+      'Re-order no.': b.re_no || '', 'Re-ordered from': b.re_dist || '', 'Bought from another distributor': b.other || '', 'Re-ordered by': b.re_by || '',
       'Follow-up (h)': b.follow === null ? '' : +b.follow.toFixed(2), 'Waiting (h)': b.pending === null ? '' : +b.pending.toFixed(1) })),
   });
 }

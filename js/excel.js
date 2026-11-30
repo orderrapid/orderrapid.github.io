@@ -37,7 +37,8 @@ export const COLUMNS = {
     qty:    ['qty', 'quantity', 'totalquantity', 'qtystrip'],
     // optional: when the goods arrived (from the purchase register) — used for Turn Around Time
     arrival: ['arrivaltime', 'arrivaldatetime', 'arrivedat', 'entrytime', 'entrydatetime', 'receivedtime', 'receiveddatetime',
-              'receivedat', 'inwardtime', 'inwarddatetime', 'grntime', 'grndatetime', 'deliverytime', 'deliverydatetime'],
+              'receivedat', 'inwardtime', 'inwarddatetime', 'grntime', 'grndatetime', 'grndateandtime', 'grndatetimestamp', 'deliverytime', 'deliverydatetime'],
+    grnDate: ['grndate', 'inwarddate', 'arrivaldate', 'receiveddate', 'entrydate'],
   },
   details: {
     name:         ['medicinename', 'medicinesname', 'itemname', 'productname', 'medicine'],
@@ -317,8 +318,9 @@ export function parsePurchase(rows) {
     if (map.arrival !== undefined && rec.d) {
       const v = row[map.arrival], tm = toTime(v);
       const whole = typeof v === 'number' && Number.isInteger(v);   // a date with no time
-      const day = typeof v === 'number' && v < 1 ? null : toISODate(v);   // time-only cells: use the bill date
-      if (tm && !whole) rec.t = `${day && day >= '2000' ? day : rec.d}T${tm}+05:30`;
+      const day = typeof v === 'number' && v < 1 ? null : toISODate(v);   // time-only cells: use the GRN date, else the bill date
+      const gd = map.grnDate !== undefined ? toISODate(row[map.grnDate]) : null;
+      if (tm && !whole) rec.t = `${day && day >= '2000' ? day : gd || rec.d}T${tm}+05:30`;
     }
     if (!rec.d || !rec.b || !rec.s || !n || rec.q === null) {
       if (problems.length < 50) problems.push({ row: r + 1, why: !rec.d ? 'date not readable' : !rec.b ? 'no bill number' : !rec.s ? 'no distributor' : !n ? 'no medicine name' : 'quantity not a number', value: row });

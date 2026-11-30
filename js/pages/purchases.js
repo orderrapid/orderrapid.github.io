@@ -22,7 +22,8 @@ export default {
         </div>
         <label class="drop" id="drop"><input type="file" id="file" accept=".xlsx,.xls,.csv" hidden>
           <b>Upload purchase Excel</b>
-          <span class="muted">Columns: Date, Bill No, Distributor Name, Medicine Name, Pack Size, Inv Amount, Qty (strips, including free).
+          <span class="muted">Columns: Date, Bill No, Distributor Name, Medicine Name, Pack Size, Inv Amount, Qty (strips, including free), GRN Date, GRN Time.
+            GRN date + time is used as the arrival time, so ordered medicines are matched as arrived automatically.
             Lines already uploaded are skipped. A Bill No that matches an order's invoice / challan no. marks that order received.</span></label>
         <p class="small"><a href="#" id="sample">Download sample format</a></p>
         <div id="work"></div>
@@ -31,6 +32,7 @@ export default {
           <b>Upload purchase returns Excel</b>
           <span class="muted">Columns: Date, Reference No, Distributor, Medicines Name, Pack Size, Total Quantity (loose units, e.g. tablets —
             turned into strips with the Strips sheet). Lines already uploaded are skipped.</span></label>
+        <p class="small"><a href="#" id="rsample">Download returns sample format</a></p>
         <div id="rwork"></div>
       </div>
       <div class="card">
@@ -75,8 +77,15 @@ export default {
     $('#sample', el).onclick = (e) => {
       e.preventDefault();
       downloadExcel('Purchase_sample.xlsx', { Purchase: [
-        ['Date', 'Bill No', 'Distributor Name', 'Medicine Name', 'Pack Size', 'Inv Amount', 'Qty'],
-        ['20/11/2026', 'INV-889', 'M/s Jai Medical Agency', 'Dolo 650 Tablet', '15 Tablet', 300, 10],
+        ['Date', 'Bill No', 'Distributor Name', 'Medicine Name', 'Pack Size', 'Inv Amount', 'Qty', 'GRN Date', 'GRN Time'],
+        ['20/11/2026', 'INV-889', 'M/s Jai Medical Agency', 'Dolo 650 Tablet', '15 Tablet', 300, 10, '20/11/2026', '15:30'],
+      ] });
+    };
+    $('#rsample', el).onclick = (e) => {
+      e.preventDefault();
+      downloadExcel('Purchase_returns_sample.xlsx', { Returns: [
+        ['Date', 'Reference No', 'Distributor', 'Medicines Name', 'Pack Size', 'Total Quantity'],
+        ['20/11/2026', 'PR-101', 'M/s Jai Medical Agency', 'Dolo 650 Tablet', '15 Tablet', 30],
       ] });
     };
 

@@ -15,6 +15,7 @@ const TABS = [
   ['notorder', 'Not Ordering'],
   ['slow', 'Slow Medicines'],
   ['short', 'Short in market'],
+  ['late', 'Not arrived (24 h)'],
   ['history', 'Orders placed'],
 ];
 
@@ -42,10 +43,11 @@ export default {
 
     const whSel = $('#wh', el);
     let rows = [], cfg = {}, tab = 'order', stockAt = null, extra = new Map();
+    try { const t = sessionStorage.getItem('ordersTab'); if (t) { tab = t; sessionStorage.removeItem('ordersTab'); } } catch { /* storage blocked */ }
     // extra: medicines added by hand to the order (item_id -> qty)
     const qtyEdits = new Map(), unticked = new Set(), userTicked = new Set();
     let flags = { mode: 'warn', days: 30, flags: new Map(), blocks: new Map() };
-    let shortList = [], adminLines = [], dupOf = {};
+    let shortList = [], adminLines = [], dupOf = {}, notArrived = null;
     // Order Sheet tags: Urgent / Regular / Rare / Check Duplicate, and where the line came from
     let tagFilter = '', srcFilter = '';
     const TAG_LABEL = { urgent: 'Urgent', regular: 'Regular', rare: 'Rare', dup: 'Check Duplicate' };
@@ -79,7 +81,7 @@ export default {
           $('#alerts', el).innerHTML = `<div class="note error">Could not recalculate: ${esc(e.message)}</div>`;
         }
       }
-      const [sheet, up, fl, sl, al, dc] = await Promise.all([
+      const [sheet, up, fl, sl, al, dc, na] = await Promise.all([
         sb.rpc('order_sheet', { p_warehouse_id: Number(wh) }).then(check),
         sb.from('stock_uploads').select('created_at, file_name').eq('warehouse_id', Number(wh))
           .order('created_at', { ascending: false }).limit(1).then(check),
@@ -87,7 +89,9 @@ export default {
         sb.rpc('short_list', { p_warehouse_id: Number(wh), p_days: 14 }).then(check).catch(() => []),
         sb.rpc('admin_order_open', { p_warehouse_id: Number(wh) }).then(check).catch(() => []),
         sb.rpc('dup_candidates', { p_warehouse_id: Number(wh) }).then(check).catch(() => ({})),
+        sb.rpc('not_arrived', { p_warehouse_id: Number(wh) }).then(check).catch(() => null),   // also settles arrivals from purchases
       ]);
+      notArrived = na;
       adminLines = al; dupOf = dc;
       flags = fl;
       shortList = sl;
@@ -182,6 +186,7 @@ export default {
         .sort((a, b) => (a.days_since ?? 9999) - (b.days_since ?? 9999)),
       slow: () => rows.filter((r) => (r.grp || '').startsWith('Slow')).sort((a, b) => (b.qty_90 || 0) - (a.qty_90 || 0)),
       short: () => shortList.filter((x) => x.status !== 'ordered'),
+      late: () => notArrived?.lines || [],
       checked: () => rows.filter((r) => !(r.suggested > 0) && !extra.has(r.item_id))
         .sort((a, b) => reasonOrder(a) - reasonOrder(b) || a.name.localeCompare(b.name)),
     };
@@ -212,6 +217,7 @@ export default {
       const view = $('#view', el);
       if (tab === 'history') return drawHistory(view);
       if (tab === 'short') return drawShort(view);
+      if (tab === 'late') return drawLate(view);
       if (tab === 'order') return drawOrder(view);
       const list = pick[tab]();
       const cols = {
@@ -602,6 +608,29 @@ export default {
       };
     }
 
+    // ---------------- Not arrived within 24 h ----------------
+    function drawLate(view) {
+      if (!notArrived) { view.innerHTML = '<div class="note">Not available yet — the database update for automatic arrivals has not been run.</div>'; return; }
+      const L = notArrived.lines, upto = notArrived.upto?.[whSel.value];
+      const now = Date.now();
+      view.innerHTML = `
+        <p class="muted small">Medicines ordered more than <b>${fmtH(Number(notArrived.hours))}</b> ago with nothing in the purchases yet, oldest first.
+          Arrivals are worked out from the purchase report (same distributor + medicine after the order). After ${notArrived.days} days with nothing, a medicine is marked bounced.
+          <br><b>Based on purchases uploaded up to ${upto ? fmtDateTime(upto) : '— (no purchases uploaded)'}</b> — anything that came in after that still shows here until the next purchase upload.</p>
+        <div class="row"><button class="btn ghost small" id="ldl">Download Excel</button></div>
+        ${L.length ? `<div class="scroll"><table class="tbl">
+          <tr><th>Medicine</th><th class="num">Qty</th><th>Distributor</th><th>Order no.</th><th>Ordered by</th><th>Ordered</th><th>Expected</th><th class="num">Waiting</th></tr>
+          ${L.map((x) => `<tr class="${(now - Date.parse(x.placed)) / 3600000 > 48 ? 'bounced-row' : ''}"><td><b>${esc(x.name)}</b> <span class="muted">${esc(x.pack)}</span></td>
+            <td class="num">${fmtNum(x.qty, 2)}</td><td>${esc(x.dist || '')}</td><td>${esc(x.no || '')}</td><td>${esc(x.by || '')}</td>
+            <td class="nowrap">${fmtDateTime(x.placed)}</td><td class="nowrap">${x.expected ? fmtDateTime(x.expected) : '—'}</td>
+            <td class="num"><b>${fmtH((now - Date.parse(x.placed)) / 3600000)}</b></td></tr>`).join('')}
+        </table></div>` : '<p class="muted">Everything ordered more than 24 h ago has arrived (as far as the uploaded purchases show). 👍</p>'}`;
+      $('#ldl', view).onclick = () => downloadExcel(`Not arrived ${warehouseName(whSel.value)} ${todayISO()}.xlsx`, {
+        'Not arrived': L.map((x) => ({ 'Medicine Name': x.name, 'Pack Size': x.pack, Qty: Number(x.qty), Distributor: x.dist || '', 'Order no.': x.no || '',
+          'Ordered by': x.by || '', Ordered: fmtDateTime(x.placed), Expected: x.expected ? fmtDateTime(x.expected) : '',
+          'Waiting (h)': +((now - Date.parse(x.placed)) / 3600000).toFixed(1) })) });
+    }
+
     // ---------------- Short in market ----------------
     // Only after checking BOTH Pharmarack and Retailer Shakti
     function markShort(r) {
@@ -689,9 +718,10 @@ export default {
       const hrs = (a, b) => (Date.parse(b) - Date.parse(a)) / 3600000;
       const clock = (iso) => fmtDateTime(iso);
       const status = (o) => o.cancelled_at ? '<span class="pill failed">Cancelled</span>'
-        : o.received_at ? `<span class="pill done">Received</span>${o.received_source === 'purchase upload' ? '<div class="small muted">from purchase upload</div>' : ''}
-            ${o.arrived_at ? `<div class="small">Arrived ${clock(o.arrived_at)} · TAT ${fmtH(Math.max(0, hrs(o.placed_at, o.arrived_at)))}${o.expected_at && Date.parse(o.arrived_at) > Date.parse(o.expected_at) ? ` <span class="bounce-text">(late ${fmtH(hrs(o.expected_at, o.arrived_at))})</span>` : ''}</div>` : '<div class="small muted">no arrival time</div>'}`
-        : `<span class="pill running">On order</span>${o.expected_at ? (Date.parse(o.expected_at) < Date.now()
+        : o.received_at ? `<span class="pill done">${(byOrder.get(o.id) || []).length && bouncedLines(o).length === (byOrder.get(o.id) || []).length && !(byOrder.get(o.id) || []).some((l) => +l.arrived_qty > 0 || +l.supplied_qty > 0) ? 'Bounced — nothing arrived' : bouncedLines(o).length ? 'Part received' : 'Received'}</span>${o.received_source === 'purchase upload' ? '<div class="small muted">bill no. matched in purchase upload</div>' : o.received_source === 'auto' ? '<div class="small muted">matched from purchases</div>' : ''}
+            ${o.arrived_at ? `<div class="small">Arrived ${clock(o.arrived_at)} · TAT ${fmtH(Math.max(0, hrs(o.placed_at, o.arrived_at)))}${o.expected_at && Date.parse(o.arrived_at) > Date.parse(o.expected_at) ? ` <span class="bounce-text">(late ${fmtH(hrs(o.expected_at, o.arrived_at))})</span>` : ''}</div>` : o.received_source === 'auto' ? '' : '<div class="small muted">no arrival time</div>'}`
+        : `<span class="pill running">On order</span>${(() => { const ls = byOrder.get(o.id) || []; const got = ls.filter((l) => l.recv_at || Number(l.arrived_qty) > 0).length;
+            return got ? `<div class="small">${got} of ${ls.length} medicine(s) arrived</div>` : ''; })()}${o.expected_at ? (Date.parse(o.expected_at) < Date.now()
             ? `<div class="small bounce-text"><b>Expected ${clock(o.expected_at)} · ${fmtH(hrs(o.expected_at, new Date().toISOString()))} late</b></div>`
             : `<div class="small muted">Expected ${clock(o.expected_at)}</div>`) : ''}`;
       const refs = (o) => o.invoice_no ? `<b>Inv ${esc(o.invoice_no)}</b><div class="small muted">${fmtDate(o.invoice_date)}${o.challan_no ? ` · Challan ${esc(o.challan_no)}` : ''}</div>`
@@ -778,7 +808,10 @@ export default {
           const sl = ls.filter((l) => !g || grpKey(levels[l.item_id] || '') === g);
           $('#ltab', view).innerHTML = `<tr><th>Medicine</th><th>Pack</th><th>Group</th><th class="num">Ordered</th><th class="num">Supplied</th><th class="num">Suggested</th></tr>
             ${sl.map((l) => `<tr class="${l.bounced ? 'bounced-row' : ''}"><td>${esc(l.name)}</td><td>${esc(l.pack_size)}</td><td>${esc(levels[l.item_id] || '')}</td>
-              <td class="num">${fmtNum(l.qty, 2)}</td><td class="num">${l.supplied_qty == null ? '—' : fmtNum(l.supplied_qty, 2)}${l.bounced ? ' <span class="pill failed">bounced</span>' : ''}</td>
+              <td class="num">${fmtNum(l.qty, 2)}</td><td class="num">${l.supplied_qty == null ? (Number(l.arrived_qty) ? fmtNum(l.arrived_qty, 2) : '<span class="muted">waiting</span>') : fmtNum(l.supplied_qty, 2)}${l.bounced ? ' <span class="pill failed">bounced</span>' : ''}
+                ${Number(l.arrived_qty) > Number(l.qty) ? `<div class="small">+${fmtNum(l.arrived_qty - l.qty, 2)} extra</div>` : ''}
+                ${l.arrived_at ? `<div class="small muted">arrived ${fmtDateTime(l.arrived_at)} · ${fmtH(Math.max(0, (Date.parse(l.arrived_at) - Date.parse(o.placed_at)) / 3600000))}</div>` : ''}
+                ${l.other_dist_id ? `<div class="small">bought from ${esc(dn[l.other_dist_id] || 'another distributor')}</div>` : ''}</td>
               <td class="num">${fmtNum(l.suggested_qty, 2)}</td></tr>`).join('')}`;
         };
         const gs = [...new Set(ls.map((l) => grpKey(levels[l.item_id] || '')))];
@@ -882,7 +915,7 @@ export default {
     async function fetchLines(ids) {
       const out = [];
       for (let i = 0; i < ids.length; i += 150) {
-        const part = await sb.from('order_lines').select('order_id, item_id, qty, suggested_qty, supplied_qty, bounced').in('order_id', ids.slice(i, i + 150)).then(check);
+        const part = await sb.from('order_lines').select('order_id, item_id, qty, suggested_qty, supplied_qty, bounced, arrived_qty, arrived_at, recv_at, other_dist_id, auto').in('order_id', ids.slice(i, i + 150)).then(check);
         out.push(...part);
       }
       const itemIds = [...new Set(out.map((l) => l.item_id))];
