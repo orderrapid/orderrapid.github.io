@@ -1,9 +1,11 @@
-import { sb, check, state, rememberWarehouse, warehouseName } from '../db.js';
+import { sb, check, state, rememberWarehouse, warehouseName, role } from '../db.js';
 import { esc, $, $$, fmtDate, fmtNum, warehouseOptions, downloadExcel, todayISO, addDays } from '../ui.js';
 import { drawTat } from '../tat.js';
+import { drawCohort } from '../cohort.js';
 
 const BY = [['category', 'Category'], ['ailment', 'Type of Ailment'], ['manufacturer', 'Manufacturer'], ['brand', 'Brand']];
-const TABS = [['summary', 'Summary'], ['buysell', 'Buying vs Selling'], ['movers', 'Rising & Falling'], ['hourly', 'Hourly sales'], ['tat', 'Turn Around Time']];
+const ALL_TABS = [['summary', 'Summary'], ['buysell', 'Buying vs Selling'], ['movers', 'Rising & Falling'], ['hourly', 'Hourly sales'], ['tat', 'Turn Around Time'], ['cohort', 'Customer cohort']];
+const OWN_DATES = ['tat', 'cohort'];   // tabs with their own dates
 const OVERBUY = 1.2;   // bought more than 120% of what was sold = flag
 
 const pct = (now, prev) => (prev > 0 ? ((now - prev) / prev) * 100 : now > 0 ? null : 0);
@@ -20,6 +22,8 @@ export default {
   roles: ['admin', 'manager', 'purchase'],
   async render(el) {
     el.classList.add('wide-page');
+    const isAdmin = role() === 'admin';
+    const TABS = ALL_TABS.filter(([k]) => k !== 'cohort' || isAdmin);
     const sales = await sb.rpc('sales_status').then(check);
     el.innerHTML = `
       <h1>Reports</h1>
@@ -43,7 +47,7 @@ export default {
       </div>`;
 
     const whSel = $('#wh', el), bySel = $('#by', el), preset = $('#preset', el), fromI = $('#from', el), toI = $('#to', el);
-    let tab = 'summary', groups = [], movers = [], hourly = [], hourGrp = '';
+    let tab = 'summary', groups = [], movers = [], hourly = [], hourGrp = '', cust = null;
 
     // "today" for reports = the last day with sales uploaded
     const lastSalesDay = () => sales.find((s) => String(s.warehouse_id) === whSel.value)?.last_date || todayISO();
@@ -59,9 +63,9 @@ export default {
     preset.onchange = () => { setPreset(); load(); };
     fromI.onchange = toI.onchange = () => { preset.value = 'custom'; load(); };
     $$('#tabs .tab', el).forEach((b) => (b.onclick = () => {
-      const fromTat = tab === 'tat';
+      const fromOwn = OWN_DATES.includes(tab);
       tab = b.dataset.t;
-      if (fromTat && tab !== 'tat') load(); else draw();   // sales data may not be loaded yet
+      if (fromOwn && !OWN_DATES.includes(tab)) load(); else draw();   // sales data may not be loaded yet
     }));
 
     const prevRange = () => {
@@ -70,17 +74,18 @@ export default {
     };
 
     async function load() {
-      if (tab === 'tat') return draw();
+      if (OWN_DATES.includes(tab)) return draw();
       const view = $('#view', el);
       view.innerHTML = '<div class="loading">Loading…</div>';
       const args = { p_warehouse_id: Number(whSel.value), p_from: fromI.value, p_to: toI.value };
       const [pf, pt, days] = prevRange();
       $('#period', el).textContent = `${warehouseName(whSel.value)}: ${fmtDate(fromI.value)} to ${fmtDate(toI.value)} (${days} days), compared with ${fmtDate(pf)} to ${fmtDate(pt)}. Sales uploaded up to ${fmtDate(lastSalesDay())}.`;
       try {
-        [groups, movers, hourly] = await Promise.all([
+        [groups, movers, hourly, cust] = await Promise.all([
           sb.rpc('report_groups', { ...args, p_by: bySel.value }).then(check),
           sb.rpc('report_movers', { ...args, p_limit: 20 }).then(check),
           sb.rpc('report_hourly', { ...args, p_by: bySel.value, p_grp: hourGrp || null }).then(check),
+          isAdmin ? sb.rpc('customer_summary', args).then(check).catch(() => null) : null,
         ]);
       } catch (e) { view.innerHTML = `<div class="note error">${esc(e.message)}</div>`; return; }
       draw();
@@ -91,13 +96,30 @@ export default {
     function draw() {
       $$('#tabs .tab', el).forEach((b) => b.classList.toggle('on', b.dataset.t === tab));
       // Turn Around Time has its own dates (orders, up to today)
-      $$('.sales-only', el).forEach((x) => (x.style.display = tab === 'tat' ? 'none' : ''));
+      $$('.sales-only', el).forEach((x) => (x.style.display = OWN_DATES.includes(tab) ? 'none' : ''));
       const view = $('#view', el);
       if (tab === 'tat') return drawTat(view, whSel.value);
+      if (tab === 'cohort') return drawCohort(view, whSel.value);
       if (tab === 'summary') return drawSummary(view);
       if (tab === 'buysell') return drawBuySell(view);
       if (tab === 'movers') return drawMovers(view);
       return drawHourly(view);
+    }
+
+    // ---------------- customers (Admin) ----------------
+    function custHtml() {
+      if (!cust) return '';
+      const c = Number(cust.customers), nw = Number(cust.new), b = Number(cust.bills);
+      return `<div class="kv">
+          <div><span>Customers</span><b>${fmtNum(c)}</b></div>
+          <div><span>New</span><b>${fmtNum(nw)}</b> <span class="small muted">${c ? ((100 * nw) / c).toFixed(0) : 0}%</span></div>
+          <div><span>Returning</span><b>${fmtNum(c - nw)}</b> <span class="small muted">${c ? ((100 * (c - nw)) / c).toFixed(0) : 0}%</span></div>
+          <div><span>Average bill</span><b>${money(b ? cust.amount / b : 0)}</b></div>
+          <div><span>Bills per customer</span><b>${c ? (cust.bills_with_mobile / c).toFixed(1) : 0}</b></div>
+          <div><span>Spend per customer</span><b>${money(c ? cust.amount_with_mobile / c : 0)}</b></div>
+        </div>
+        <p class="muted small">Customers counted once each by mobile number (Admin only). New = first bill at this warehouse in these dates
+          (sales uploaded from ${fmtDate(cust.first_date)}). ${Number(cust.bills_no_mobile) ? `${fmtNum(cust.bills_no_mobile)} bill(s) had no mobile number and are not counted as customers.` : ''}</p>`;
     }
 
     // ---------------- 1. Summary ----------------
@@ -111,7 +133,7 @@ export default {
           <div><span>Strips sold</span><b>${fmtNum(totQ)}</b></div>
           <div><span>Purchases</span><b>${money(groups.reduce((a, g) => a + Number(g.purchase_amt), 0))}</b></div>
           <div><span>${byLabel()} groups</span><b>${fmtNum(groups.length)}</b></div>
-        </div>
+        </div>${custHtml()}
         <p class="muted small">Click a row to see its medicines. "(not set)" = medicines without a ${byLabel().toLowerCase()} in the item master.</p>
         <div class="scroll"><table class="tbl rep">
           <tr><th>${byLabel()}</th><th class="num">Medicines</th><th class="num">Sales ₹</th><th class="num">Share</th><th class="num">Growth</th>
@@ -236,6 +258,10 @@ export default {
         'Kept / sold %': Number(x.sales_qty) ? Number(((100 * keptOf(x)) / x.sales_qty).toFixed(0)) : '',
       }));
       const sheets = { [`By ${byLabel()}`.slice(0, 31)]: g,
+        ...(cust ? { Customers: [{ Customers: Number(cust.customers), New: Number(cust.new), Returning: cust.customers - cust.new, Bills: Number(cust.bills),
+          'Bills without mobile': Number(cust.bills_no_mobile), 'Average bill ₹': Math.round(cust.bills ? cust.amount / cust.bills : 0),
+          'Bills per customer': cust.customers ? Number((cust.bills_with_mobile / cust.customers).toFixed(2)) : 0,
+          'Spend per customer ₹': Math.round(cust.customers ? cust.amount_with_mobile / cust.customers : 0) }] } : {}),
         'Rising & Falling': movers.map((m) => ({ Direction: m.direction === 'up' ? 'Rising' : 'Falling', Medicine: m.name, Pack: m.pack_size,
           Category: m.category || '', Manufacturer: m.manufacturer || '', 'Strips now': Number(m.now_qty), 'Strips before': Number(m.prev_qty), Change: Number(m.change) })),
         Hourly: hourly.map((h) => ({ Hour: h.hour, Bills: Number(h.bills), Strips: Number(h.sales_qty), 'Sales ₹': Number(h.sales_amt) })) };

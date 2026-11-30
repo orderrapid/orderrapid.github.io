@@ -244,3 +244,8 @@ details.note summary { color: var(--ink); }
 /* Home: clickable stat */
 a.link-stat { display: block; text-decoration: none; color: inherit; cursor: pointer; }
 a.link-stat:hover { outline: 2px solid var(--line); }
+
+/* customer cohort */
+.cohort td.running { font-style: italic; }
+.cohort tr.avg td { border-top: 2px solid var(--line, #ccc); }
+.cohort td, .cohort th { white-space: nowrap; }
