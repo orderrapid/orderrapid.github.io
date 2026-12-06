@@ -249,3 +249,9 @@ a.link-stat:hover { outline: 2px solid var(--line); }
 .cohort td.running { font-style: italic; }
 .cohort tr.avg td { border-top: 2px solid var(--line, #ccc); }
 .cohort td, .cohort th { white-space: nowrap; }
+
+/* distributor lists: mapping */
+.nowrap { white-space: nowrap; }
+.maptbl td { vertical-align: top; }
+.maptbl .btn.small { margin: 0 2px 2px 0; }
+.maptbl tr.srow > td { background: var(--bg); }

@@ -425,7 +425,141 @@ export function pickSheet(XLSX, wb, kind) {
 
 export function parseWorkbook(XLSX, data, kind) {
   const wb = XLSX.read(data, { type: 'array', cellDates: false, cellFormula: false, cellHTML: false, cellStyles: false });
+  if (kind === 'distlist') {   // distributor lists: any layout, take the sheet with the most rows
+    const all = wb.SheetNames.map((name) => ({ sheet: name, rows: XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: false }) }));
+    const best = all.sort((a, b) => b.rows.length - a.rows.length)[0];
+    if (!best || !best.rows.length) throw new Error('The file is empty.');
+    return { sheet: best.sheet, ...parseDistList(best.rows) };
+  }
   const { sheet, rows } = pickSheet(XLSX, wb, kind);
   const parser = { sales: parseSales, stock: parseStock, items: parseItemMaster, purchase: parsePurchase, dupes: parseDupes, details: parseDetails, adminorder: parseAdminOrder, returns: parseReturns }[kind];
   return { sheet, ...parser(rows) };
+}
+
+// ---------------------------------------------------------------------
+// Distributor lists (their stock report or their product / order form).
+// Every distributor sends a different layout, so this reads what it can:
+//   * a sheet with headings (Item name, Pack, Qty / Stock, Rate / Value …)
+//   * a Marg "Order Form": one column, "NAME<spaces>PACK", company names
+//     as heading lines in between, no stock
+//   * a PDF stock report (see parseDistPdfLines)
+// Result rows: { n: name, p: pack, c: company, q: stock qty or null, r: rate or null, k: their code }
+// ---------------------------------------------------------------------
+const MON3 = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+export function findListDate(text) {
+  const s = String(text || '');
+  let m = s.match(/(?:as\s+on|dated?|on)\s*:?\s*(\d{1,2})[\s\-\/.]([A-Za-z]{3})[A-Za-z]*[\s\-\/.,]+(\d{2,4})/i);
+  if (m && MON3[m[2].toLowerCase()]) { let y = +m[3]; if (y < 100) y += 2000; return valid(y, MON3[m[2].toLowerCase()], +m[1]); }
+  m = s.match(/(?:as\s+on|dated?|on)\s*:?\s*(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/i);
+  if (m) { let y = +m[3]; if (y < 100) y += 2000; return valid(y, +m[2], +m[1]); }
+  return null;
+}
+const DL_NAME = ['itemname', 'productname', 'medicinename', 'medicinesname', 'item', 'product', 'particulars', 'description', 'itemdescription', 'name'];
+const DL_PACK = ['pack', 'packing', 'packsize', 'unit', 'pck'];
+const DL_QTY = ['qty', 'stock', 'closing', 'closingstock', 'closingqty', 'balance', 'balanceqty', 'quantity', 'clqty', 'currentstock', 'stockqty'];
+const DL_RATE = ['rate', 'ptr', 'purchaserate', 'prate', 'netrate', 'price'];
+const DL_VALUE = ['value', 'amount', 'subtotal', 'stockvalue', 'closingvalue', 'total'];
+const DL_COMP = ['company', 'companyname', 'mfg', 'mfr', 'manufacturer', 'mfgname', 'brand'];
+const DL_CODE = ['code', 'itemcode', 'productcode', 'icode'];
+const numOf = (v) => { if (v === null || v === undefined || v === '') return null; const n = Number(String(v).replace(/,/g, '').trim()); return isFinite(n) ? n : null; };
+const cleanListName = (s) => String(s ?? '').replace(/\s*\*\s*/g, ' ').replace(/\s+/g, ' ').trim();
+const JUNK = /^(continued|cont\.*|sub\s*total|grand\s*total|page\s*:?|total\b|gstin|phone|e-?mail|order\s+form|closing\s+stock|item\s+name)/i;
+
+export function parseDistList(rows, aoaStyles) {
+  const text = rows.slice(0, 20).map((r) => (r || []).filter((x) => x != null).join(' ')).join('\n');
+  const date = findListDate(text);
+  // 1) a sheet with headings
+  for (let h = 0; h < Math.min(rows.length, 30); h++) {
+    const cells = (rows[h] || []).map(norm);
+    const at = (al) => { for (const a of al) { const i = cells.indexOf(a); if (i !== -1) return i; } return -1; };
+    const ni = at(DL_NAME);
+    if (ni === -1) continue;
+    const pi = at(DL_PACK), qi = at(DL_QTY), ri = at(DL_RATE), vi = at(DL_VALUE), ci = at(DL_COMP), ki = at(DL_CODE);
+    if (pi === -1 && qi === -1) continue;
+    const out = []; let company = null, skipped = 0;
+    for (const row of rows.slice(h + 1)) {
+      const n = cleanListName(row?.[ni]);
+      if (!n) continue;
+      const q = qi !== -1 ? numOf(row[qi]) : null, p = pi !== -1 ? String(row[pi] ?? '').trim() : '';
+      if (JUNK.test(n)) { skipped++; continue; }
+      if (!p && q === null && (row || []).filter((x) => x !== null && x !== '').length === 1) { company = n; continue; }   // company heading
+      let r = ri !== -1 ? numOf(row[ri]) : null;
+      const v = vi !== -1 ? numOf(row[vi]) : null;
+      if (r === null && v !== null && q) r = Math.round((v / q) * 100) / 100;
+      out.push({ n, p, c: ci !== -1 ? String(row[ci] ?? '').trim() || company : company, q, r, k: ki !== -1 && row[ki] != null ? String(row[ki]).trim() : null });
+    }
+    return { format: 'columns', hasStock: qi !== -1, date, rows: out, skipped, companies: new Set(out.map((x) => x.c).filter(Boolean)).size };
+  }
+  // 2) Marg "Order Form": a single column of "NAME   PACK"
+  const lines = rows.map((r) => String((r || []).find((x) => x !== null && x !== '') ?? '').replace(/\s+$/, ''));
+  const firm = String(lines.find((l) => l.trim()) || '').trim().toUpperCase();
+  const recs = lines.map((raw) => {
+    const t = raw.trim();
+    if (!t || JUNK.test(t) || t.toUpperCase() === firm || /:/.test(t) || /^[A-Z]-?\d/.test(t) && /,/.test(t)) return null;
+    const m = t.match(/^(.+?)\s{3,}(\S.*)$/);
+    return m ? { sure: true, n: cleanListName(m[1]), p: m[2].trim() } : { sure: false, n: cleanListName(t) };
+  });
+  // a line without a pack is a company heading, unless it fits the A→Z order of
+  // the medicines around it (Marg also prints some medicines without a pack)
+  const out = []; let company = null, prev = null, skipped = 0;
+  const sureIdx = recs.map((r, i) => (r?.sure ? i : -1)).filter((i) => i !== -1);
+  if (!sureIdx.length) throw new Error('Could not find any medicines in this file. Please send this format to be added.');
+  const firstSure = sureIdx[0];
+  for (let i = 0; i < recs.length; i++) {
+    const r = recs[i];
+    if (!r) continue;
+    if (r.sure) { out.push({ n: r.n, p: r.p, c: company, q: null, r: null, k: null }); prev = r.n; continue; }
+    if (i < firstSure) { company = r.n; continue; }   // headings before the first medicine
+    // candidates between two sure medicines
+    let j = i + 1; while (j < recs.length && !(recs[j]?.sure)) j++;
+    const next = j < recs.length ? recs[j].n : null;
+    let lastCand = i; for (let x = i + 1; x < j; x++) if (recs[x]) lastCand = x;
+    const restart = next !== null && prev !== null && next < prev;
+    const fits = prev !== null && r.n >= prev && (next === null || r.n <= next || (restart && i !== lastCand));
+    if (fits && !(restart && i === lastCand)) { out.push({ n: r.n, p: '', c: company, q: null, r: null, k: null }); prev = r.n; }
+    else { company = r.n; if (restart && i === lastCand) prev = null; }
+  }
+  return { format: 'orderform', hasStock: false, date, rows: out, skipped, companies: new Set(out.map((x) => x.c).filter(Boolean)).size };
+}
+
+// PDF stock report: lines = [[{ s: text, x: left position }, …], …] in page order
+export function parseDistPdfLines(lines) {
+  const textOf = (l) => l.map((t) => t.s).join(' ');
+  const date = findListDate(lines.slice(0, 12).map(textOf).join('\n'));
+  let packX = null, qtyX = null;
+  const out = []; let company = null, skipped = 0, hasStock = false;
+  const firm = norm(textOf(lines.find((l) => l.some((t) => t.s.trim())) || []));   // the distributor's own name starts every page
+  const isNum = (s) => /^-?[\d,]*\.?\d+$/.test(s.trim());
+  for (const l0 of lines) {
+    let l = l0.filter((t) => t.s.trim()).sort((a, b) => a.x - b.x);
+    if (!l.length) continue;
+    if (firm && norm(textOf(l)) === firm) { packX = null; continue; }   // next page's heading starts
+    // a name printed right up to the pack column comes as one piece: cut it at the pack column
+    if (packX !== null) l = l.flatMap((t) => {
+      if (!t.w || t.x >= packX - 3 || t.x + t.w <= packX + 2) return [t];
+      const cw = t.w / t.s.length, cut = Math.round((packX - t.x) / cw);
+      return cut > 0 && cut < t.s.length ? [{ s: t.s.slice(0, cut), x: t.x, w: cut * cw }, { s: t.s.slice(cut), x: packX, w: t.w - cut * cw }] : [t];
+    });
+    const words = l.map((t) => norm(t.s));
+    const pk = words.findIndex((w) => DL_PACK.includes(w)), qt = words.findIndex((w) => DL_QTY.includes(w) || w === 'qty');
+    if (words.some((w) => DL_NAME.includes(w)) && (pk !== -1 || qt !== -1)) {   // heading line (repeats on every page)
+      if (pk !== -1) packX = l[pk].x;
+      if (qt !== -1) { qtyX = l[qt].x; hasStock = true; }
+      continue;
+    }
+    if (packX === null) continue;   // still in the page heading
+    const t0 = l[0].s.trim();
+    if (JUNK.test(t0) || /^cont/i.test(t0)) { skipped++; continue; }
+    const nums = []; let k = l.length;
+    while (k > 0 && isNum(l[k - 1].s) && l[k - 1].x > packX + 5) { nums.unshift(numOf(l[k - 1].s)); k--; }
+    const rest = l.slice(0, k);
+    const name = cleanListName(rest.filter((t) => t.x < packX - 3).map((t) => t.s).join(' '));
+    const pack = rest.filter((t) => t.x >= packX - 3).map((t) => t.s.trim()).join(' ').trim();
+    if (!name) continue;
+    if (!nums.length && !/[a-z0-9]/i.test(pack)) { company = name; continue; }
+    const q = nums.length ? nums[0] : null, v = nums.length > 1 ? nums[nums.length - 1] : null;
+    out.push({ n: name, p: pack, c: company, q, r: q && v !== null ? Math.round((v / q) * 100) / 100 : null, k: null });
+  }
+  if (!out.length) throw new Error('Could not find a medicine table in this PDF (it may be a scanned picture). Please send this format to be added.');
+  return { format: 'pdf', hasStock, date, rows: out, skipped, companies: new Set(out.map((x) => x.c).filter(Boolean)).size };
 }
