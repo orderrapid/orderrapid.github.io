@@ -425,6 +425,7 @@ export function pickSheet(XLSX, wb, kind) {
 
 export function parseWorkbook(XLSX, data, kind) {
   const wb = XLSX.read(data, { type: 'array', cellDates: false, cellFormula: false, cellHTML: false, cellStyles: false });
+  if (kind === 'mapfile') return { sheets: parseMappingSheets(XLSX, wb) };
   if (kind === 'distlist') {   // distributor lists: any layout, take the sheet with the most rows
     const all = wb.SheetNames.map((name) => ({ sheet: name, rows: XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: false }) }));
     const best = all.sort((a, b) => b.rows.length - a.rows.length)[0];
@@ -570,4 +571,41 @@ export function parseDistPdfLines(lines) {
   }
   if (!out.length) throw new Error('Could not find a medicine table in this PDF (it may be a scanned picture). Please send this format to be added.');
   return { format: 'pdf', hasStock, date, rows: out, skipped, companies: new Set(out.map((x) => x.c).filter(Boolean)).size };
+}
+
+// ---------------------------------------------------------------------
+// Ready-made mapping file: one sheet per pairing.
+//   Rio sheet:          Rio Catalog ID | Rio Medicine Name | Rio Pack Size | Evital Medicine Name | Evital Pack Size
+//   distributor sheet:  Evital Medicine Name | Evital Pack Size | <their> Medicine Name | <their> Pack Size (optional)
+//                       or "<their> Combine" | "Evital Medicine Pack Size" (name and pack written together)
+// ---------------------------------------------------------------------
+export function parseMappingSheets(XLSX, wb) {
+  const out = [];
+  for (const sheet of wb.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheet], { header: 1, raw: false, defval: null, blankrows: false });
+    if (rows.length < 2) continue;
+    const h = (rows[0] || []).map((x) => norm(x));
+    const at = (f) => h.findIndex(f);
+    const sku = at((c) => /catalogid|skuid|^sku$|itemcode/.test(c));
+    const ev = (c) => c.includes('evital');
+    const evName = at((c) => ev(c) && /name/.test(c) && !/pack/.test(c));
+    const evPack = at((c) => ev(c) && /pack/.test(c) && !/name|medicine/.test(c));
+    const evGlued = evName === -1 ? at((c) => ev(c) && /pack/.test(c)) : -1;
+    const v = (r, i) => (i === -1 || r[i] == null ? '' : String(r[i]).trim());
+    if (sku !== -1) {
+      const rn = at((c) => !ev(c) && /name/.test(c)), rp = at((c) => !ev(c) && /pack|packszie/.test(c));
+      out.push({ sheet, type: 'rio', rows: rows.slice(1).map((r) => ({ s: v(r, sku), rn: cleanName(v(r, rn)), rp: cleanPack(v(r, rp)).pack, en: v(r, evName), ep: v(r, evPack) }))
+        .filter((r) => r.s && r.en) });
+      continue;
+    }
+    const tName = at((c) => !ev(c) && /name|item|combine|medicine/.test(c));
+    const tPack = at((c) => !ev(c) && /pack/.test(c) && !/name|item|combine/.test(c));
+    if (tName === -1 || (evName === -1 && evGlued === -1)) { out.push({ sheet, type: 'unknown', rows: [], headers: rows[0] }); continue; }
+    const their = String(rows[0][tName] || '').replace(/\b(medicine|name|mapped|item|combine|packed|size)\b/gi, '').replace(/[-_]/g, ' ').trim();
+    out.push({ sheet, type: 'dist', their: their || sheet, rows: rows.slice(1).map((r) => ({
+      t: cleanListName(v(r, tName)), tp: v(r, tPack),
+      en: evName !== -1 ? v(r, evName) : null, ep: evName !== -1 ? v(r, evPack) : null, eg: evGlued !== -1 ? v(r, evGlued) : null,
+    })).filter((r) => r.t && (r.en || r.eg)) });
+  }
+  return out;
 }
