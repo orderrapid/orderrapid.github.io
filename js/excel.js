@@ -455,8 +455,9 @@ export function findListDate(text) {
   return null;
 }
 const DL_NAME = ['itemname', 'productname', 'medicinename', 'medicinesname', 'item', 'product', 'particulars', 'description', 'itemdescription', 'name'];
-const DL_PACK = ['pack', 'packing', 'packsize', 'unit', 'pck'];
-const DL_QTY = ['qty', 'stock', 'closing', 'closingstock', 'closingqty', 'balance', 'balanceqty', 'quantity', 'clqty', 'currentstock', 'stockqty'];
+const DL_PACK = ['pack', 'packing', 'packsize', 'pck'];
+const DL_QTY = ['qty', 'stock', 'closing', 'closingstock', 'closingqty', 'balance', 'balanceqty', 'quantity', 'clqty', 'currentstock', 'stockqty',
+  'totalstock', 'totalqty', 'closingbalance', 'availableqty', 'avlqty', 'availablestock', 'freestock'];
 const DL_RATE = ['rate', 'ptr', 'purchaserate', 'prate', 'netrate', 'price'];
 const DL_VALUE = ['value', 'amount', 'subtotal', 'stockvalue', 'closingvalue', 'total'];
 const DL_COMP = ['company', 'companyname', 'mfg', 'mfr', 'manufacturer', 'mfgname', 'brand'];
@@ -478,11 +479,18 @@ export function parseDistList(rows, aoaStyles) {
     if (pi === -1 && qi === -1) continue;
     const out = []; let company = null, skipped = 0;
     for (const row of rows.slice(h + 1)) {
-      const n = cleanListName(row?.[ni]);
-      if (!n) continue;
-      const q = qi !== -1 ? numOf(row[qi]) : null, p = pi !== -1 ? String(row[pi] ?? '').trim() : '';
+      const filled = (row || []).filter((x) => x !== null && x !== undefined && String(x).trim() !== '');
+      let n = cleanListName(row?.[ni]);
+      if (!n) { if (filled.length === 1 && !numOf(filled[0]) && !JUNK.test(String(filled[0]).trim())) company = cleanListName(filled[0]); continue; }   // company heading in another column
+      if (norm(n) === cells[ni]) { if (out.length) company = out[out.length - 1].c; continue; }   // heading repeated on the next page: the page-top lines were not companies
+      const q = qi !== -1 ? numOf(row[qi]) : null;
+      let p = pi !== -1 ? String(row[pi] ?? '').trim() : '';
+      if (pi === -1) {   // Marg prints "NAME          PACK" in one cell
+        const m = String(row[ni]).trim().match(/^(.+?)\s{3,}(\S.*)$/);
+        if (m) { n = cleanListName(m[1]); p = m[2].trim(); }
+      }
       if (JUNK.test(n)) { skipped++; continue; }
-      if (!p && q === null && (row || []).filter((x) => x !== null && x !== '').length === 1) { company = n; continue; }   // company heading
+      if (!p && q === null && filled.length === 1) { company = n; continue; }   // company heading
       let r = ri !== -1 ? numOf(row[ri]) : null;
       const v = vi !== -1 ? numOf(row[vi]) : null;
       if (r === null && v !== null && q) r = Math.round((v / q) * 100) / 100;
