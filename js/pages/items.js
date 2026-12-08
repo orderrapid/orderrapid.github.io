@@ -71,7 +71,7 @@ export default {
     }
 
     const toRow = (a) => ({ id: a[0], name: a[1], pack: a[2], loose: a[3], category: a[4], ailment: a[5], brand: a[6],
-      manufacturer: a[7], chronic: a[8], status: a[9], dw: a[10] || [], updated: a[11], rio: a[12], sku: a[13] });
+      manufacturer: a[7], chronic: a[8], status: a[9], dw: a[10] || [], updated: a[11], rio: a[12], sku: a[13], ev: a[14] });
     const discText = (r) => r.status === 'discontinued' ? 'All warehouses' : r.dw.map(whName).join(', ');
 
     async function list(view) {
@@ -86,7 +86,7 @@ export default {
           <tr><th>Medicine</th><th>Pack</th><th class="num">Qty in Loose</th><th>Category</th><th>Ailment</th><th>Brand</th>
             <th>Manufacturer</th><th>Chronic</th><th>Discontinued</th>${canEdit ? '<th></th>' : ''}</tr>
           ${rows.map((r) => `<tr data-id="${r.id}">
-            <td>${r.rio ? `${esc(r.rio)}<div class="small muted">${r.rio.toLowerCase() !== String(r.name).toLowerCase() ? `eVital: ${esc(r.name)} · ` : ''}${esc(r.sku)}</div>` : `${esc(r.name)}<div class="small muted">no Rio name</div>`}</td><td>${esc(r.pack)}</td>
+            <td>${esc(r.name)}<div class="small muted">${r.ev && r.ev.toLowerCase() !== String(r.name).toLowerCase() ? `eVital: ${esc(r.ev)} · ` : ''}${r.sku ? esc(r.sku) : 'no Rio ID'}</div></td><td>${esc(r.pack)}</td>
             <td class="num">${r.loose === null ? '<span class="pill warn">none</span>' : fmtNum(r.loose)}</td>
             <td>${esc(r.category || '')}</td><td>${esc(r.ailment || '')}</td><td>${esc(r.brand || '')}</td><td>${esc(r.manufacturer || '')}</td>
             <td>${r.chronic ? '<span class="pill chronic">Chronic</span>' : ''}</td>
@@ -116,7 +116,7 @@ export default {
         }
         const label = FILTERS.find((f) => f[0] === L.filter)[1];
         downloadExcel(`Item master - ${label}.xlsx`, { Medicines: all.map((r) => ({
-          'Medicine Name': r.name, 'Rio Name': r.rio || '', 'Rio Catalog ID': r.sku || '', 'Pack Size': r.pack, 'Qty in Loose': r.loose === null ? '' : Number(r.loose),
+          'Medicine Name': r.name, 'eVital Name': r.ev || '', 'Rio Catalog ID': r.sku || '', 'Pack Size': r.pack, 'Qty in Loose': r.loose === null ? '' : Number(r.loose),
           Category: r.category || '', 'Type of Ailment': r.ailment || '', 'Brand Name': r.brand || '', Manufacturer: r.manufacturer || '',
           Chronic: r.chronic ? 'Yes' : '', 'Discontinued in': discText(r) })) });
       } catch (e) { toast(e.message, 'error'); }
