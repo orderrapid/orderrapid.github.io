@@ -7,7 +7,6 @@ const FILTERS = [
   ['no_conv', 'Needs checking (strip conversion)', 'no_conv'],
   ['no_category', 'No category', 'no_category'],
   ['no_manufacturer', 'No manufacturer', 'no_manufacturer'],
-  ['no_rio', 'No Rio ID', 'no_rio'],
   ['chronic', 'Chronic', 'chronic'],
   ['discontinued', 'Discontinued', 'discontinued'],
 ];
@@ -86,7 +85,7 @@ export default {
           <tr><th>Medicine</th><th>Pack</th><th class="num">Qty in Loose</th><th>Category</th><th>Ailment</th><th>Brand</th>
             <th>Manufacturer</th><th>Chronic</th><th>Discontinued</th>${canEdit ? '<th></th>' : ''}</tr>
           ${rows.map((r) => `<tr data-id="${r.id}">
-            <td>${esc(r.name)}<div class="small muted">${r.ev && r.ev.toLowerCase() !== String(r.name).toLowerCase() ? `eVital: ${esc(r.ev)} · ` : ''}${r.sku ? esc(r.sku) : 'no Rio ID'}</div></td><td>${esc(r.pack)}</td>
+            <td>${esc(r.name)}</td><td>${esc(r.pack)}</td>
             <td class="num">${r.loose === null ? '<span class="pill warn">none</span>' : fmtNum(r.loose)}</td>
             <td>${esc(r.category || '')}</td><td>${esc(r.ailment || '')}</td><td>${esc(r.brand || '')}</td><td>${esc(r.manufacturer || '')}</td>
             <td>${r.chronic ? '<span class="pill chronic">Chronic</span>' : ''}</td>
@@ -116,7 +115,7 @@ export default {
         }
         const label = FILTERS.find((f) => f[0] === L.filter)[1];
         downloadExcel(`Item master - ${label}.xlsx`, { Medicines: all.map((r) => ({
-          'Medicine Name': r.name, 'eVital Name': r.ev || '', 'Rio Catalog ID': r.sku || '', 'Pack Size': r.pack, 'Qty in Loose': r.loose === null ? '' : Number(r.loose),
+          'Medicine Name': r.name, 'Pack Size': r.pack, 'Qty in Loose': r.loose === null ? '' : Number(r.loose),
           Category: r.category || '', 'Type of Ailment': r.ailment || '', 'Brand Name': r.brand || '', Manufacturer: r.manufacturer || '',
           Chronic: r.chronic ? 'Yes' : '', 'Discontinued in': discText(r) })) });
       } catch (e) { toast(e.message, 'error'); }
