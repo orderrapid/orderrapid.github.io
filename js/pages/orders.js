@@ -6,6 +6,8 @@ import { orderSheetFlags, bnsLabel } from '../bns.js';
 import { fmtH } from '../tat.js';
 
 const SHOW = 500;   // rows drawn per tab; the download has everything
+export const METHODS = [['call', 'Call'], ['pharmarack', 'Pharmarack'], ['excel', 'Excel sheet shared'], ['software', 'Distributor software'], ['other', 'Other']];
+const methodLabel = (o) => o.method === 'other' && o.method_note ? `Other: ${o.method_note}` : (METHODS.find(([v]) => v === o.method) || [, o.method])[1];
 
 const TABS = [
   ['order', 'Order Sheet'],
@@ -60,13 +62,16 @@ export default {
     // 'YYYY-MM-DDTHH:MM' in local time, for <input type=datetime-local>
     const localInput = (d) => { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 16); };
     const distChoice = new Map();   // item_id -> distributor chosen on this screen
+    const methodChoice = new Map(); // distributor_id -> { m: how the order is placed, note }
     try { more = localStorage.getItem('orderMoreCols') === '1'; } catch { /* ignore */ }
 
     whSel.onchange = () => { rememberWarehouse(whSel.value); extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); load(); };
     $('#recalc', el).onclick = () => load(true);
     $$('#tabs .tab', el).forEach((b) => (b.onclick = () => { tab = b.dataset.t; draw(); }));
 
+    let loadSeq = 0;   // a newer load (e.g. another warehouse chosen) wins over a slower older one
     async function load(force = false) {
+      const seq = ++loadSeq;
       const view = $('#view', el);
       view.innerHTML = '<div class="loading">Loading…</div>';
       $('#alerts', el).innerHTML = '';
@@ -91,6 +96,7 @@ export default {
         sb.rpc('dup_candidates', { p_warehouse_id: Number(wh) }).then(check).catch(() => ({})),
         sb.rpc('not_arrived', { p_warehouse_id: Number(wh) }).then(check).catch(() => null),   // also settles arrivals from purchases
       ]);
+      if (seq !== loadSeq) return;
       notArrived = na;
       adminLines = al; dupOf = dc;
       flags = fl;
@@ -349,7 +355,8 @@ export default {
             <td class="num">${fmtNum(r.min_stock)}</td><td class="num">${fmtNum(r.max_stock)}</td><td class="num">${stockCell(r)}</td>
             <td class="num">${r.open ? fmtNum(r.open, 2) : ''}</td>
             <td class="num"><input type="number" class="qty" min="0" step="1" value="${finalQty(r)}"></td>
-            ${canPlace ? `<td><select class="dist ${distOf(r) ? '' : 'empty'}">${distOpts(distOf(r))}</select></td>` : ''}
+            ${canPlace ? `<td><select class="dist ${distOf(r) ? '' : 'empty'}">${distOpts(distOf(r))}</select>${r.admin?.distributor_id ? (String(distOf(r)) === String(r.admin.distributor_id)
+              ? '<div class="small muted">Admin suggested</div>' : `<div class="small warn-text">changed · Admin suggested ${esc(distName0(r.admin.distributor_id))}</div>`) : ''}</td>` : ''}
             ${M ? `<td class="num">${r.shelfDays === null || r.shelfDays === 999 ? '—' : fmtNum(r.shelfDays)}</td>` : ''}
             <td class="num">${fmtNum(r.qty_7, 2)}</td><td class="num">${fmtNum(r.qty_30, 2)}</td><td class="num">${fmtNum(r.qty_60, 2)}</td>
             ${M ? `<td class="num">${fmtNum(r.qty_90, 2)}</td>` : ''}<td class="nowrap">${fmtDate(r.last_sold)}</td></tr>`).join('');
@@ -375,6 +382,12 @@ export default {
           }
           distChoice.set(id, sel.value ? Number(sel.value) : '');
           sel.classList.toggle('empty', !sel.value); summary();
+          const r = rows.find((x) => x.item_id === id), note = sel.parentElement.querySelector('div');
+          if (r?.admin?.distributor_id && note) {
+            const same = String(sel.value) === String(r.admin.distributor_id);
+            note.className = same ? 'small muted' : 'small warn-text';
+            note.textContent = same ? 'Admin suggested' : `changed · Admin suggested ${distName0(r.admin.distributor_id)}`;
+          }
         }));
         $('#all', view).onchange = (e) => {
           // "tick all" leaves out medicines already ordered today; tick those one by one
@@ -464,7 +477,7 @@ export default {
       };
 
       const distName = (id) => dists.find((d) => String(d.id) === String(id))?.name || 'No distributor';
-      const sheetFor = (when, dname, lines, no = '') => [[`${no ? `Order ${no}` : 'Order'} — ${warehouseName(whSel.value)} — ${when} — ${dname}`], [],
+      const sheetFor = (when, dname, lines, no = '') => [[`${no ? `PO No. ${no}` : 'Order'} — ${warehouseName(whSel.value)} — ${when} — ${dname}`], [],
         ['Medicine Name', 'Pack Size', 'Qty (strips)'], ...lines.map((r) => [r.name, r.pack_size, finalQty(r)])];
 
       // Download without placing: one sheet per distributor
@@ -487,34 +500,50 @@ export default {
           const known = Object.values(distTat).map((x) => Number(x.hours));
           const fallback = known.length ? known.reduce((a, b) => a + b, 0) / known.length : Number(cfg.tat_target_hours || 24);
           const expected = new Map([...groups.keys()].map((d) => [String(d), localInput(Date.now() + (Number(distTat[d]?.hours) || fallback) * 3600000)]));
-          const onExp = (e) => { if (e.target.matches?.('input.exp-at')) expected.set(e.target.dataset.d, e.target.value); };
-          document.addEventListener('input', onExp);
+          const onExp = (e) => {
+            if (e.target.matches?.('input.exp-at')) expected.set(e.target.dataset.d, e.target.value);
+            if (e.target.matches?.('select.meth, input.meth-note')) {
+              const d = e.target.dataset.d, cur = methodChoice.get(d) || {};
+              if (e.target.matches('select.meth')) {
+                cur.m = e.target.value;
+                const n = e.target.parentElement.querySelector('.meth-note'); if (n) n.style.display = cur.m === 'other' ? '' : 'none';
+              } else cur.note = e.target.value;
+              methodChoice.set(d, cur);
+            }
+          };
+          document.addEventListener('input', onExp); document.addEventListener('change', onExp);
           const ok = await confirmBox({
-            title: 'Place these orders?',
+            title: 'Place these orders?', wide: true,
             html: `<p><b>${fmtNum(c.length)}</b> medicines for <b>${esc(warehouseName(whSel.value))}</b>, split into <b>${groups.size}</b> order(s):</p>
-                   <table class="tbl compact"><tr><th>Distributor</th><th class="num">Medicines</th><th class="num">Strips</th><th>Expected by</th></tr>
+                   <table class="tbl compact"><tr><th>Distributor</th><th class="num">Medicines</th><th class="num">Strips</th><th>Expected by</th><th>How placed</th></tr>
                    ${[...groups].map(([d, lines]) => `<tr><td>${esc(distName(d))}${distTat[d] ? `<div class="small muted">usually ${fmtH(distTat[d].hours)}</div>` : ''}</td><td class="num">${lines.length}</td>
                    <td class="num">${fmtNum(lines.reduce((a, r) => a + finalQty(r), 0))}</td>
-                   <td><input type="datetime-local" class="exp-at" data-d="${d}" value="${expected.get(String(d))}"></td></tr>`).join('')}</table>
-                   <p class="muted small">Change "Expected by" if the distributor tells you a different time.</p>
+                   <td><input type="datetime-local" class="exp-at" data-d="${d}" value="${expected.get(String(d))}"></td>
+                   <td><select class="meth" data-d="${d}"><option value="">Choose…</option>${METHODS.map(([v, l]) => `<option value="${v}" ${methodChoice.get(String(d))?.m === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+                     <input class="meth-note small" data-d="${d}" placeholder="Other: how?" value="${esc(methodChoice.get(String(d))?.note || '')}" style="display:${methodChoice.get(String(d))?.m === 'other' ? '' : 'none'};margin-top:4px"></td></tr>`).join('')}</table>
+                   <p class="muted small">Change "Expected by" if the distributor tells you a different time. Choose how each order is placed.</p>
                    ${again.length ? `<div class="note warn"><b>${again.length}</b> of these were already ordered today:
                      ${again.slice(0, 8).map((r) => esc(r.name)).join(', ')}${again.length > 8 ? '…' : ''}. Order them again?</div>` : ''}
                    <p class="muted small">Saved with your name and the time, so a later order today won't suggest the same medicines again.</p>`,
             ok: 'Place orders',
           });
-          document.removeEventListener('input', onExp);
+          document.removeEventListener('input', onExp); document.removeEventListener('change', onExp);
           if (!ok) return;
+          const missing = [...groups.keys()].filter((d) => !methodChoice.get(String(d))?.m);
+          if (missing.length) return toast(`Choose how the order was placed for ${missing.map((d) => distName(d)).join(', ')}`, 'error');
+          if ([...groups.keys()].some((d) => methodChoice.get(String(d)).m === 'other' && !(methodChoice.get(String(d)).note || '').trim())) return toast('For "Other", write how the order was placed', 'error');
           $('#place', view).disabled = true;
           try {
             const res = await sb.rpc('place_orders', {
               p_warehouse_id: Number(whSel.value), p_note: $('#note', view).value,
-              p_lines: c.map((r) => ({ item_id: r.item_id, qty: finalQty(r), suggested: r.suggested || null, distributor_id: Number(distOf(r)) })),
+              p_lines: c.map((r) => ({ item_id: r.item_id, qty: finalQty(r), suggested: r.suggested || null, distributor_id: Number(distOf(r)), sugg_dist: r.admin?.distributor_id || null })),
+              p_methods: Object.fromEntries([...groups.keys()].map((d) => [String(d), { m: methodChoice.get(String(d)).m, note: methodChoice.get(String(d)).note || '' }])),
               p_expected: Object.fromEntries([...expected].filter(([, v]) => v).map(([d, v]) => [d, new Date(v).toISOString()])),
             }).then(check);
             const when = fmtDateTime(new Date());
             const noOf = Object.fromEntries(res.map((x) => [String(x.distributor_id), x.order_no]));
             const placed = [...groups].map(([d, lines]) => ({ d, lines, no: noOf[String(d)] || '', sheet: sheetFor(when, distName(d), lines, noOf[String(d)]) }));
-            extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear();
+            extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); methodChoice.clear();
             showPlaced(placed, when, res.length);
             load();
           } catch (e) { toast(e.message, 'error'); $('#place', view).disabled = false; }
@@ -565,7 +594,7 @@ export default {
       wrap.innerHTML = `<div class="modal wide"><h3>Upload order sheet — ${esc(warehouseName(whSel.value))}</h3>
         <p class="muted small">Columns: <b>Medicine Name, Pack Size, Closing Stock (Strip), Min, Max, Qty to Order, 7 Days Sale, 15 Days Sale, 30 Days Sale, Tag</b>.
           Only Medicine Name, Pack Size and Qty to Order are required. Tag = Urgent / Regular / Rare / Check Duplicate (the app decides if blank).
-          Optional extra columns: Distributor (pre-selected for the team), Note (shown to the team).<br>
+          Optional extra columns: Distributor Suggested (pre-selected for the team), Note (shown to the team).<br>
           Lines with Qty to Order 0 or blank are skipped. Your qty replaces the app's; new medicines are added. Your stock, Min / Max and sales
           are shown where the app has none of its own. Lines stay on the Order Sheet until they are ordered, or you remove them.</p>
         <p class="small"><a href="#" id="aoSample">Download sample format</a></p>
@@ -575,7 +604,7 @@ export default {
       document.body.appendChild(wrap);
       $('[data-a="no"]', wrap).onclick = () => wrap.remove();
       $('#aoSample', wrap).onclick = (e) => { e.preventDefault(); downloadExcel('Admin_order_sheet_sample.xlsx', { Order: [
-        ['Medicine Name', 'Pack Size', 'Closing Stock (Strip)', 'Min', 'Max', 'Qty to Order', '7 Days Sale', '15 Days Sale', '30 Days Sale', 'Tag'],
+        ['Medicine Name', 'Pack Size', 'Closing Stock (Strip)', 'Min', 'Max', 'Qty to Order', '7 Days Sale', '15 Days Sale', '30 Days Sale', 'Tag', 'Distributor Suggested', 'Note'],
         ['Naxdom 500 Tablet', '10 Tablet', 0, 4, 8, 8, 2, 4, 7, 'Urgent'],
         ['Dolo 650 Tablet', '15 Tablet', 40, 60, 90, 50, 25, 48, 95, 'Regular'],
         ['Liv 52 DS Tablet', '60 Tablet', 1, 1, 2, 1, 0, 1, 1, 'Rare'],
@@ -591,7 +620,7 @@ export default {
         const tags = {}; parsed.rows.forEach((x) => { const k = x.t || '(app decides)'; tags[k] = (tags[k] || 0) + 1; });
         work.innerHTML = `<div class="kv"><div><span>Sheet</span><b>${esc(parsed.sheet)}</b></div><div><span>Medicines</span><b>${fmtNum(parsed.rows.length)}</b></div>
             <div><span>Strips</span><b>${fmtNum(parsed.rows.reduce((t, x) => t + x.q, 0))}</b></div></div>
-          <p class="small">Other columns found: <b>${parsed.found.length ? parsed.found.map((f) => ({ tag: 'Tag', dist: 'Distributor', note: 'Note', closing: 'Closing Stock', min: 'Min', max: 'Max', s7: '7 Days Sale', s15: '15 Days Sale', s30: '30 Days Sale' })[f]).join(', ') : 'none'}</b>
+          <p class="small">Other columns found: <b>${parsed.found.length ? parsed.found.map((f) => ({ tag: 'Tag', dist: 'Distributor Suggested', note: 'Note', closing: 'Closing Stock', min: 'Min', max: 'Max', s7: '7 Days Sale', s15: '15 Days Sale', s30: '30 Days Sale' })[f]).join(', ') : 'none'}</b>
             · Tags: ${Object.entries(tags).map(([k, n]) => `${esc(k)} ${n}`).join(', ')}</p>
           ${parsed.skipped ? `<p class="small muted">${fmtNum(parsed.skipped)} line(s) with Qty to Order 0 or blank skipped.</p>` : ''}
           <div class="row"><button class="btn primary" id="aoGo" ${parsed.rows.length ? '' : 'disabled'}>Add to ${esc(warehouseName(whSel.value))} Order Sheet</button></div>`;
@@ -619,14 +648,14 @@ export default {
           <br><b>Based on purchases uploaded up to ${upto ? fmtDateTime(upto) : '— (no purchases uploaded)'}</b> — anything that came in after that still shows here until the next purchase upload.</p>
         <div class="row"><button class="btn ghost small" id="ldl">Download Excel</button></div>
         ${L.length ? `<div class="scroll"><table class="tbl">
-          <tr><th>Medicine</th><th class="num">Qty</th><th>Distributor</th><th>Order no.</th><th>Ordered by</th><th>Ordered</th><th>Expected</th><th class="num">Waiting</th></tr>
+          <tr><th>Medicine</th><th class="num">Qty</th><th>Distributor</th><th>PO No.</th><th>Ordered by</th><th>Ordered</th><th>Expected</th><th class="num">Waiting</th></tr>
           ${L.map((x) => `<tr class="${(now - Date.parse(x.placed)) / 3600000 > 48 ? 'bounced-row' : ''}"><td><b>${esc(x.name)}</b> <span class="muted">${esc(x.pack)}</span></td>
             <td class="num">${fmtNum(x.qty, 2)}</td><td>${esc(x.dist || '')}</td><td>${esc(x.no || '')}</td><td>${esc(x.by || '')}</td>
             <td class="nowrap">${fmtDateTime(x.placed)}</td><td class="nowrap">${x.expected ? fmtDateTime(x.expected) : '—'}</td>
             <td class="num"><b>${fmtH((now - Date.parse(x.placed)) / 3600000)}</b></td></tr>`).join('')}
         </table></div>` : '<p class="muted">Everything ordered more than 24 h ago has arrived (as far as the uploaded purchases show). 👍</p>'}`;
       $('#ldl', view).onclick = () => downloadExcel(`Not arrived ${warehouseName(whSel.value)} ${todayISO()}.xlsx`, {
-        'Not arrived': L.map((x) => ({ 'Medicine Name': x.name, 'Pack Size': x.pack, Qty: Number(x.qty), Distributor: x.dist || '', 'Order no.': x.no || '',
+        'Not arrived': L.map((x) => ({ 'Medicine Name': x.name, 'Pack Size': x.pack, Qty: Number(x.qty), Distributor: x.dist || '', 'PO No.': x.no || '',
           'Ordered by': x.by || '', Ordered: fmtDateTime(x.placed), Expected: x.expected ? fmtDateTime(x.expected) : '',
           'Waiting (h)': +((now - Date.parse(x.placed)) / 3600000).toFixed(1) })) });
     }
@@ -724,19 +753,20 @@ export default {
             return got ? `<div class="small">${got} of ${ls.length} medicine(s) arrived</div>` : ''; })()}${o.expected_at ? (Date.parse(o.expected_at) < Date.now()
             ? `<div class="small bounce-text"><b>Expected ${clock(o.expected_at)} · ${fmtH(hrs(o.expected_at, new Date().toISOString()))} late</b></div>`
             : `<div class="small muted">Expected ${clock(o.expected_at)}</div>`) : ''}`;
-      const refs = (o) => o.invoice_no ? `<b>Inv ${esc(o.invoice_no)}</b><div class="small muted">${fmtDate(o.invoice_date)}${o.challan_no ? ` · Challan ${esc(o.challan_no)}` : ''}</div>`
+      const refs = (o) => o.invoice_no ? `<b>Inv ${esc(o.invoice_no)}</b><div class="small muted">${fmtDate(o.invoice_date)}${o.challan_no ? ` · Challan ${esc(o.challan_no)}` : ''}${o.invoice_auto ? ' · from purchase bill' : ''}</div>`
         : o.challan_no ? `Challan ${esc(o.challan_no)}<div class="small warn-text">Invoice pending</div>` : '<span class="small warn-text">No invoice / challan yet</span>';
       const canRefs = isRole('admin', 'purchase');
       const byIds = [...new Set(orders.map((o) => o.placed_by))];
 
       view.innerHTML = `
         <div class="filters">
-          <input type="search" id="hq" placeholder="Order no. / invoice / challan…" value="${esc(H.q)}">
+          <input type="search" id="hq" placeholder="PO No. / invoice / challan…" value="${esc(H.q)}">
           <select id="hs">
             ${[['all', 'All statuses'], ['open', 'On order'], ['received', 'Received'], ['cancelled', 'Cancelled'], ['pending', 'Invoice pending'], ['bounce', 'Has bounces']]
               .map(([v, l]) => `<option value="${v}" ${H.status === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
           <select id="hd"><option value="">All distributors</option>${dl.map((d) => `<option value="${d.id}" ${String(H.dist) === String(d.id) ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+          <select id="hm"><option value="">Any way placed</option>${[...METHODS, ['none', 'Not recorded']].map(([v, l]) => `<option value="${v}" ${H.m === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <select id="hb"><option value="">Placed by anyone</option>${byIds.map((u) => `<option value="${u}" ${H.by === u ? 'selected' : ''}>${esc(pn[u] || (u === state.profile.user_id ? state.profile.full_name : 'Team member'))}</option>`).join('')}</select>
           <label class="small">From <input type="date" id="hf" value="${H.from}"></label>
           <label class="small">To <input type="date" id="ht" value="${H.to}"></label>
@@ -750,6 +780,7 @@ export default {
         if (q && ![o.order_no, o.invoice_no, o.challan_no].some((x) => (x || '').toLowerCase().includes(q))) return false;
         if (H.dist && String(o.distributor_id) !== String(H.dist)) return false;
         if (H.by && o.placed_by !== H.by) return false;
+        if (H.m && (H.m === 'none' ? !!o.method : o.method !== H.m)) return false;
         switch (H.status) {
           case 'open': return !o.cancelled_at && !o.received_at;
           case 'received': return !!o.received_at && !o.cancelled_at;
@@ -762,11 +793,11 @@ export default {
       const paint = () => {
         const list = shown();
         $('#hl', view).innerHTML = list.length ? `<div class="scroll"><table class="tbl">
-          <tr><th>Order no.</th><th>Placed</th><th>By</th><th>Distributor</th><th class="num">Medicines</th><th class="num">Strips</th><th>Challan / Invoice</th><th>Status</th><th></th></tr>
+          <tr><th>PO No.</th><th>Placed</th><th>By</th><th>Distributor</th><th class="num">Medicines</th><th class="num">Strips</th><th>Challan / Invoice</th><th>Status</th><th></th></tr>
           ${list.map((o) => {
             const bl = bouncedLines(o);
             return `<tr data-id="${o.id}"><td class="nowrap"><b>${esc(o.order_no || '')}</b>${o.note ? `<div class="small muted">${esc(o.note)}</div>` : ''}</td>
-            <td class="nowrap">${fmtDateTime(o.placed_at)}</td><td>${esc(nameOf(o))}</td><td><b>${esc(dn[o.distributor_id] || '—')}</b></td>
+            <td class="nowrap">${fmtDateTime(o.placed_at)}</td><td>${esc(nameOf(o))}</td><td><b>${esc(dn[o.distributor_id] || '—')}</b>${o.method ? `<div class="small muted">via ${esc(methodLabel(o))}</div>` : ''}</td>
             <td class="num">${fmtNum(o.lines)}</td><td class="num">${fmtNum(o.total_qty, 2)}</td><td>${refs(o)}</td>
             <td>${status(o)}${bl.length ? `<div class="small bounce-text">${bl.length} bounced</div>` : ''}</td>
             <td class="nowrap"><button class="btn ghost small view">Lines</button>
@@ -782,6 +813,7 @@ export default {
       $('#hs', view).onchange = (e) => { H.status = e.target.value; paint(); };
       $('#hd', view).onchange = (e) => { H.dist = e.target.value; paint(); };
       $('#hb', view).onchange = (e) => { H.by = e.target.value; paint(); };
+      $('#hm', view).onchange = (e) => { H.m = e.target.value; paint(); };
       $('#hf', view).onchange = (e) => { H.from = e.target.value || isoDaysAgo(14); reload(); };
       $('#ht', view).onchange = (e) => { H.to = e.target.value || todayISO(); reload(); };
       $('#brep', view).onclick = () => bounceReport();

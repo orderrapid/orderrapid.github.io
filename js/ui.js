@@ -52,12 +52,12 @@ export function toast(msg, kind = 'ok') {
 }
 
 // A simple confirm box that can show HTML (used for "you are uploading to X").
-export function confirmBox({ title, html, ok = 'Continue', cancel = 'Cancel', danger = false }) {
+export function confirmBox({ title, html, ok = 'Continue', cancel = 'Cancel', danger = false, wide = false }) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-wrap';
     wrap.innerHTML = `
-      <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true">
         <h3>${esc(title)}</h3>
         <div class="modal-body">${html}</div>
         <div class="modal-actions">

@@ -71,7 +71,7 @@ export const COLUMNS = {
     s7:   ['7dayssale', '7daysale', '7dayssales', 'sale7days', 'sold7days'],
     s15:  ['15dayssale', '15daysale', '15dayssales', 'sale15days', 'sold15days'],
     s30:  ['30dayssale', '30daysale', '30dayssales', 'sale30days', 'sold30days'],
-    dist: ['distributor', 'distributorname', 'supplier', 'suppliername', 'party', 'partyname'],
+    dist: ['distributorsuggested', 'suggesteddistributor', 'distributor', 'distributorname', 'supplier', 'suppliername', 'party', 'partyname'],
     note: ['note', 'notes', 'remark', 'remarks', 'scheme', 'offer'],
   },
   dupes: {

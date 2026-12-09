@@ -2,10 +2,11 @@ import { sb, check, state, rememberWarehouse, warehouseName, role } from '../db.
 import { esc, $, $$, fmtDate, fmtNum, warehouseOptions, downloadExcel, todayISO, addDays } from '../ui.js';
 import { drawTat } from '../tat.js';
 import { drawCohort } from '../cohort.js';
+import { drawOrdering } from '../ordering.js';
 
 const BY = [['category', 'Category'], ['ailment', 'Type of Ailment'], ['manufacturer', 'Manufacturer'], ['brand', 'Brand']];
-const ALL_TABS = [['summary', 'Summary'], ['buysell', 'Buying vs Selling'], ['movers', 'Rising & Falling'], ['hourly', 'Hourly sales'], ['tat', 'Turn Around Time'], ['cohort', 'Customer cohort']];
-const OWN_DATES = ['tat', 'cohort'];   // tabs with their own dates
+const ALL_TABS = [['summary', 'Summary'], ['buysell', 'Buying vs Selling'], ['movers', 'Rising & Falling'], ['hourly', 'Hourly sales'], ['tat', 'Turn Around Time'], ['cohort', 'Customer cohort'], ['ordering', 'Ordering']];
+const OWN_DATES = ['tat', 'cohort', 'ordering'];   // tabs with their own dates
 const OVERBUY = 1.2;   // bought more than 120% of what was sold = flag
 
 const pct = (now, prev) => (prev > 0 ? ((now - prev) / prev) * 100 : now > 0 ? null : 0);
@@ -100,6 +101,7 @@ export default {
       const view = $('#view', el);
       if (tab === 'tat') return drawTat(view, whSel.value);
       if (tab === 'cohort') return drawCohort(view, whSel.value);
+      if (tab === 'ordering') return drawOrdering(view, whSel.value);
       if (tab === 'summary') return drawSummary(view);
       if (tab === 'buysell') return drawBuySell(view);
       if (tab === 'movers') return drawMovers(view);
