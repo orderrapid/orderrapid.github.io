@@ -22,6 +22,11 @@ export default {
         <p class="small"><a href="#" id="sample">Download sample format</a></p>
         <div id="work"></div>
       </div>
+      ${isRole('admin') ? `<div class="card">
+        <h3 style="margin-top:0">Stock uploads <span class="small muted">(Admin)</span></h3>
+        <p class="muted small">The Order Sheet always uses the newest upload. Delete an upload made by mistake or an old file you no longer want.</p>
+        <div id="ups"></div>
+      </div>` : ''}
       <div class="card">
         <div class="head-row">
           <h3 id="stockTitle">Current stock</h3>
@@ -39,7 +44,7 @@ export default {
       </div>`;
 
     const whSel = $('#wh', el);
-    whSel.onchange = () => { rememberWarehouse(whSel.value); $('#work', el).innerHTML = ''; loadStock(); };
+    whSel.onchange = () => { rememberWarehouse(whSel.value); $('#work', el).innerHTML = ''; loadStock(); loadUploads(); };
 
     $('#sample', el).onclick = (e) => {
       e.preventDefault();
@@ -91,7 +96,7 @@ export default {
             ${r.new_items ? `<br>${fmtNum(r.new_items)} medicine(s) were new to the item master.` : ''}</div>`;
           toast('Stock saved');
           fileInput.value = '';
-          loadStock();
+          loadStock(); loadUploads();
         } catch (e) {
           work.innerHTML = `<div class="note error">${esc(e.message)}</div>`;
         }
@@ -108,6 +113,31 @@ export default {
       if (q.value.trim()) s = s.ilike('name', `%${q.value.trim()}%`);
       if (filter.value === 'attention') s = s.neq('flag', 'OK');
       return s;
+    }
+
+    async function loadUploads() {
+      const box = $('#ups', el);
+      if (!box) return;
+      box.innerHTML = '<div class="loading">Loading…</div>';
+      let ups;
+      try { ups = await sb.rpc('stock_upload_list', { p_warehouse_id: Number(whSel.value) }).then(check); }
+      catch (e) { box.innerHTML = `<div class="note error">${esc(e.message)}</div>`; return; }
+      if (!ups.length) { box.innerHTML = `<p class="muted">No stock uploads for ${esc(warehouseName(whSel.value))}.</p>`; return; }
+      box.innerHTML = `<div class="scroll"><table class="tbl"><tr><th>Uploaded</th><th>File</th><th class="num">Medicines</th><th>By</th><th></th></tr>
+        ${ups.map((u, i) => `<tr><td>${fmtDateTime(u.at)}${i === 0 ? ' <span class="pill done">in use</span>' : ''}</td><td class="small">${esc(u.file || '')}</td>
+          <td class="num">${fmtNum(u.rows)}</td><td class="small">${esc(u.by || '')}</td>
+          <td><button class="btn small ghost del" data-id="${u.id}">Delete</button></td></tr>`).join('')}</table></div>`;
+      box.querySelectorAll('.del').forEach((b) => (b.onclick = async () => {
+        const u = ups.find((x) => String(x.id) === b.dataset.id);
+        const latest = ups[0].id === u.id;
+        if (!(await confirmBox({ title: 'Delete stock upload', ok: 'Delete',
+          html: `Delete the stock upload of <b>${esc(fmtDateTime(u.at))}</b> (${fmtNum(u.rows)} medicines) for ${esc(warehouseName(whSel.value))}?
+            ${latest ? (ups.length > 1 ? `<br>The Order Sheet will then use the upload of ${esc(fmtDateTime(ups[1].at))}.` : '<br>This is the only upload: the Order Sheet will have no stock until a new file is uploaded.') : ''}
+            <br>This cannot be undone.` }))) return;
+        try { await sb.rpc('delete_stock_upload', { p_id: u.id }).then(check); toast('Stock upload deleted'); }
+        catch (e) { toast(e.message, 'error'); }
+        loadUploads(); loadStock();
+      }));
     }
 
     async function loadStock() {
@@ -155,6 +185,6 @@ export default {
       })) });
     };
 
-    loadStock();
+    loadStock(); loadUploads();
   },
 };
