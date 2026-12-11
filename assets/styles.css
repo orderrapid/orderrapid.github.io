@@ -255,3 +255,13 @@ a.link-stat:hover { outline: 2px solid var(--line); }
 .maptbl td { vertical-align: top; }
 .maptbl .btn.small { margin: 0 2px 2px 0; }
 .maptbl tr.srow > td { background: var(--bg); }
+
+/* medicine history */
+.suggest { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; background: var(--card, #fff); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); max-height: 360px; overflow: auto; }
+.suggest button { display: block; width: 100%; text-align: left; font: inherit; padding: 8px 12px; border: 0; background: none; cursor: pointer; border-bottom: 1px solid var(--line); }
+.suggest button:hover { background: var(--bg); }
+a.medlink { color: inherit; text-decoration: none; border-bottom: 1px dotted var(--muted); }
+a.medlink:hover { color: var(--accent, #1f6f5c); }
+.ledger tr.k-sale td { color: var(--muted); }
+.ledger tr.k-sale td b { color: var(--ink); }
+.ledger tr.billrow > td { background: var(--bg); }

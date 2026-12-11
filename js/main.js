@@ -3,6 +3,7 @@ import { esc, $, $$, toast } from './ui.js';
 import { APP_NAME } from './config.js';
 import home from './pages/home.js';
 import orders from './pages/orders.js';
+import medHistory from './pages/history.js';
 import purchases from './pages/purchases.js';
 import distlists from './pages/distlists.js';
 import reports from './pages/reports.js';
@@ -14,7 +15,7 @@ import users from './pages/users.js';
 
 // Each screen says which roles may open it. The database enforces the
 // same rules, so hiding a menu item is for tidiness, not security.
-const PAGES = { home, orders, purchases, distlists, reports, sales, stock, items, warehouses, users };
+const PAGES = { home, orders, history: medHistory, purchases, distlists, reports, sales, stock, items, warehouses, users };
 const ROLE_LABEL = { admin: 'Admin', manager: 'Manager', purchase: 'Purchase Team', pending: 'Waiting for approval' };
 
 const app = $('#app');

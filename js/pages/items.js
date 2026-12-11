@@ -1,3 +1,4 @@
+import { historyLink } from './history.js';
 import { sb, check, state, isRole } from '../db.js';
 import { esc, $, $$, fmtNum, fmtDateTime, toast, confirmBox, readExcel, downloadExcel } from '../ui.js';
 
@@ -85,7 +86,7 @@ export default {
           <tr><th>Medicine</th><th>Pack</th><th class="num">Qty in Loose</th><th>Category</th><th>Ailment</th><th>Brand</th>
             <th>Manufacturer</th><th>Chronic</th><th>Discontinued</th>${canEdit ? '<th></th>' : ''}</tr>
           ${rows.map((r) => `<tr data-id="${r.id}">
-            <td>${esc(r.name)}</td><td>${esc(r.pack)}</td>
+            <td>${historyLink(r.id, r.name)}</td><td>${esc(r.pack)}</td>
             <td class="num">${r.loose === null ? '<span class="pill warn">none</span>' : fmtNum(r.loose)}</td>
             <td>${esc(r.category || '')}</td><td>${esc(r.ailment || '')}</td><td>${esc(r.brand || '')}</td><td>${esc(r.manufacturer || '')}</td>
             <td>${r.chronic ? '<span class="pill chronic">Chronic</span>' : ''}</td>

@@ -1,3 +1,4 @@
+import { historyLink } from './history.js';
 import { sb, check, state, rememberWarehouse, warehouseName, isRole } from '../db.js';
 import { esc, $, $$, fmtDate, fmtDateTime, fmtNum, toast, confirmBox, promptBox, warehouseOptions, downloadExcel, todayISO, readExcel } from '../ui.js';
 import { orderQty, daysOnShelf, GROUP_ORDER } from '../analysis.js';
@@ -44,6 +45,7 @@ export default {
       </div>`;
 
     const whSel = $('#wh', el);
+    const hl = (id, name) => (id ? historyLink(id, name, whSel.value).replace('<a ', '<a target="_blank" ') : esc(name));
     let rows = [], cfg = {}, tab = 'order', stockAt = null, extra = new Map();
     try { const t = sessionStorage.getItem('ordersTab'); if (t) { tab = t; sessionStorage.removeItem('ordersTab'); } } catch { /* storage blocked */ }
     // extra: medicines added by hand to the order (item_id -> qty)
@@ -227,19 +229,19 @@ export default {
       if (tab === 'order') return drawOrder(view);
       const list = pick[tab]();
       const cols = {
-        checked: [['Medicine', (r) => esc(r.name) + todayNote(r) + flagNote(r)], ['Pack', (r) => esc(r.pack_size)], ['Reason', (r) => esc(reason(r))],
+        checked: [['Medicine', (r) => hl(r.item_id, r.name) + todayNote(r) + flagNote(r)], ['Pack', (r) => esc(r.pack_size)], ['Reason', (r) => esc(reason(r))],
           ['Group', grpCell], ['Stock', stockCell], ['On order', (r) => r.open ? fmtNum(r.open, 2) : ''],
           ['Min', (r) => r.can_order ? fmtNum(r.min_stock) : ''], ['Max', (r) => r.can_order ? fmtNum(r.max_stock) : ''],
           ['Sold 30d', (r) => fmtNum(r.qty_30, 2)], ['Last sold', (r) => fmtDate(r.last_sold)]],
-        decide: [['Medicine', (r) => esc(r.name) + flagNote(r)], ['Pack', (r) => esc(r.pack_size)], ['Days selling', (r) => fmtNum(r.days_selling)],
+        decide: [['Medicine', (r) => hl(r.item_id, r.name) + flagNote(r)], ['Pack', (r) => esc(r.pack_size)], ['Days selling', (r) => fmtNum(r.days_selling)],
           ['Bills (360d)', (r) => fmtNum(r.total_bills)], ['Customers 30d', (r) => fmtNum(r.cust_30)], ['Normal sale', (r) => fmtNum(r.normal_sale, 1)],
           ['Sold 30d', (r) => fmtNum(r.qty_30, 2)], ['Stock', stockCell], ['Last sold', (r) => fmtDate(r.last_sold)], ['Days since', (r) => fmtNum(r.days_since)]],
-        over: [['Medicine', (r) => esc(r.name)], ['Pack', (r) => esc(r.pack_size)], ['Group', grpCell], ['Stock', stockCell],
+        over: [['Medicine', (r) => hl(r.item_id, r.name)], ['Pack', (r) => esc(r.pack_size)], ['Group', grpCell], ['Stock', stockCell],
           ['Strips/day', (r) => fmtNum(r.per_day, 3)], ['Days on shelf', (r) => r.shelfDays === 999 ? 'Not selling' : fmtNum(r.shelfDays)],
           ['Max', (r) => fmtNum(r.max_stock)], ['Sold 90d', (r) => fmtNum(r.qty_90, 2)], ['Last sold', (r) => fmtDate(r.last_sold)]],
-        notorder: [['Medicine', (r) => esc(r.name)], ['Pack', (r) => esc(r.pack_size)], ['Why', (r) => r.disc ? '<span class="pill failed">Discontinued</span> Duplicate Items list' : esc(r.why || 'Not sold in the last year')],
+        notorder: [['Medicine', (r) => hl(r.item_id, r.name)], ['Pack', (r) => esc(r.pack_size)], ['Why', (r) => r.disc ? '<span class="pill failed">Discontinued</span> Duplicate Items list' : esc(r.why || 'Not sold in the last year')],
           ['Stock', stockCell], ['Last sold', (r) => fmtDate(r.last_sold)], ['Days since', (r) => fmtNum(r.days_since)]],
-        slow: [['Medicine', (r) => esc(r.name)], ['Pack', (r) => esc(r.pack_size)], ['Group', grpCell], ['Weeks sold (of 13)', (r) => fmtNum(r.weeks_sold)],
+        slow: [['Medicine', (r) => hl(r.item_id, r.name)], ['Pack', (r) => esc(r.pack_size)], ['Group', grpCell], ['Weeks sold (of 13)', (r) => fmtNum(r.weeks_sold)],
           ['Normal sale', (r) => fmtNum(r.normal_sale, 1)], ['Min', (r) => fmtNum(r.min_stock)], ['Max', (r) => fmtNum(r.max_stock)],
           ['Stock', stockCell], ['Sold 90d', (r) => fmtNum(r.qty_90, 2)], ['Why', (r) => esc(r.why)]],
       }[tab];
@@ -347,7 +349,7 @@ export default {
           <th class="num">Sold 7d</th><th class="num">Sold 30d</th><th class="num">Sold 60d</th>${M ? '<th class="num">Sold 90d</th>' : ''}<th>Last sold</th></tr>` +
           shown.slice(0, SHOW).map((r) => `<tr data-id="${r.item_id}" class="${r.orderedToday ? 'ordered' : ''} ${unticked.has(r.item_id) ? 'off' : ''}">
             <td><input type="checkbox" class="tick" ${unticked.has(r.item_id) ? '' : 'checked'} ${r.blocked ? 'disabled title="Blocked by Admin"' : ''}></td>
-            <td class="med ${r.bounced ? 'bounced' : ''}"><b>${esc(r.name)}</b> <span class="muted">${esc(r.pack_size)}</span>${extra.has(r.item_id) && !r.suggested ? ' <span class="pill">added</span>' : ''}
+            <td class="med ${r.bounced ? 'bounced' : ''}"><b>${hl(r.item_id, r.name)}</b> <span class="muted">${esc(r.pack_size)}</span>${extra.has(r.item_id) && !r.suggested ? ' <span class="pill">added</span>' : ''}
               ${r.warning ? ` <span class="pill warn">${esc(r.warning)}</span>` : ''}${todayNote(r)}${flagNote(r)}${r.short?.status !== 'short' ? '<button type="button" class="linkbtn mshort">Short in market?</button>' : ''}
               ${r.odd_note && /check/i.test(r.odd_note) ? `<div class="small muted">${esc(r.odd_note)}</div>` : ''}</td>
             <td class="nowrap"><span class="pill tag-${r.tag}">${TAG_LABEL[r.tag]}</span><div>${grpCell(r)}</div></td>
@@ -649,7 +651,7 @@ export default {
         <div class="row"><button class="btn ghost small" id="ldl">Download Excel</button></div>
         ${L.length ? `<div class="scroll"><table class="tbl">
           <tr><th>Medicine</th><th class="num">Qty</th><th>Distributor</th><th>PO No.</th><th>Ordered by</th><th>Ordered</th><th>Expected</th><th class="num">Waiting</th></tr>
-          ${L.map((x) => `<tr class="${(now - Date.parse(x.placed)) / 3600000 > 48 ? 'bounced-row' : ''}"><td><b>${esc(x.name)}</b> <span class="muted">${esc(x.pack)}</span></td>
+          ${L.map((x) => `<tr class="${(now - Date.parse(x.placed)) / 3600000 > 48 ? 'bounced-row' : ''}"><td><b>${hl(x.item_id, x.name)}</b> <span class="muted">${esc(x.pack)}</span></td>
             <td class="num">${fmtNum(x.qty, 2)}</td><td>${esc(x.dist || '')}</td><td>${esc(x.no || '')}</td><td>${esc(x.by || '')}</td>
             <td class="nowrap">${fmtDateTime(x.placed)}</td><td class="nowrap">${x.expected ? fmtDateTime(x.expected) : '—'}</td>
             <td class="num"><b>${fmtH((now - Date.parse(x.placed)) / 3600000)}</b></td></tr>`).join('')}
@@ -699,7 +701,7 @@ export default {
         ${shortList.length ? `<div class="scroll"><table class="tbl">
           <tr><th>Medicine</th><th>Group</th><th class="num">Sold 30d</th><th>Last marked short</th><th class="num">Days</th><th>Note</th><th>Status</th>${canFind ? '<th></th>' : ''}</tr>
           ${shortList.map((x) => `<tr data-id="${x.item_id}" class="${x.status === 'ordered' ? 'off' : ''}">
-            <td><b>${esc(x.name)}</b> <span class="muted">${esc(x.pack)}</span></td><td>${esc(x.grp || '')}</td><td class="num">${fmtNum(x.qty_30, 2)}</td>
+            <td><b>${hl(x.item_id, x.name)}</b> <span class="muted">${esc(x.pack)}</span></td><td>${esc(x.grp || '')}</td><td class="num">${fmtNum(x.qty_30, 2)}</td>
             <td class="nowrap">${fmtDateTime(x.last_mark)}<div class="small muted">${esc(x.marked_by || x.by || '')}</div></td>
             <td class="num">${x.days > 1 ? `<b class="bounce-text">${x.days}</b>` : x.days}</td><td class="small">${esc(x.note || '')}</td>
             <td>${st[x.status]}${x.status === 'found' ? `<div class="small">${esc(x.found_by || '')}</div>` : x.status === 'ordered' ? `<div class="small muted">${fmtDateTime(x.ordered_at)}</div>` : ''}</td>
@@ -839,7 +841,7 @@ export default {
         const paintLines = () => {
           const sl = ls.filter((l) => !g || grpKey(levels[l.item_id] || '') === g);
           $('#ltab', view).innerHTML = `<tr><th>Medicine</th><th>Pack</th><th>Group</th><th class="num">Ordered</th><th class="num">Supplied</th><th class="num">Suggested</th></tr>
-            ${sl.map((l) => `<tr class="${l.bounced ? 'bounced-row' : ''}"><td>${esc(l.name)}</td><td>${esc(l.pack_size)}</td><td>${esc(levels[l.item_id] || '')}</td>
+            ${sl.map((l) => `<tr class="${l.bounced ? 'bounced-row' : ''}"><td>${hl(l.item_id, l.name)}</td><td>${esc(l.pack_size)}</td><td>${esc(levels[l.item_id] || '')}</td>
               <td class="num">${fmtNum(l.qty, 2)}</td><td class="num">${l.supplied_qty == null ? (Number(l.arrived_qty) ? fmtNum(l.arrived_qty, 2) : '<span class="muted">waiting</span>') : fmtNum(l.supplied_qty, 2)}${l.bounced ? ' <span class="pill failed">bounced</span>' : ''}
                 ${Number(l.arrived_qty) > Number(l.qty) ? `<div class="small">+${fmtNum(l.arrived_qty - l.qty, 2)} extra</div>` : ''}
                 ${l.arrived_at ? `<div class="small muted">arrived ${fmtDateTime(l.arrived_at)} · ${fmtH(Math.max(0, (Date.parse(l.arrived_at) - Date.parse(o.placed_at)) / 3600000))}</div>` : ''}
