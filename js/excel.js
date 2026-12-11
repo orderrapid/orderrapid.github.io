@@ -295,7 +295,7 @@ function parseThreeColumns(rows, kind, field) {
       problems.push({ row: r + 1, why: `${field} missing or not a number`, value: row });
       continue;
     }
-    out.push({ n, p: text(row[map.pack]), l });
+    out.push({ n: cleanName(n), p: cleanPack(text(row[map.pack])).pack, l });   // same tidy name / pack as the sales upload
   }
   return { rows: out, problems, headerRow };
 }
@@ -311,7 +311,7 @@ export function parsePurchase(rows) {
     if (isJunk(n) && !row[map.bill]) continue;
     const rec = {
       d: toISODate(row[map.date]), b: text(row[map.bill]), s: text(row[map.dist]).replace(/\s+/g, ' '),
-      n, p: text(row[map.pack]), q: toNumber(row[map.qty]),
+      n: cleanName(n), p: cleanPack(text(row[map.pack])).pack, q: toNumber(row[map.qty]),
       a: map.amount !== undefined ? toNumber(row[map.amount]) : null,
     };
     // arrival time: a date+time, or just a time (then the bill date is used). Indian time.
@@ -363,7 +363,7 @@ export function parseReturns(rows) {
     const n = text(row[map.name]);
     if (isJunk(n) || n === '-') continue;          // the "-" total line at the bottom
     const rec = { d: toISODate(row[map.date]), b: text(row[map.ref]), s: text(row[map.dist]).replace(/\s+/g, ' '),
-                  n, p: text(row[map.pack]), q: toNumber(row[map.qty]) };
+                  n: cleanName(n), p: cleanPack(text(row[map.pack])).pack, q: toNumber(row[map.qty]) };
     if (!rec.d || !rec.b || !rec.s || rec.q === null || rec.q <= 0) {
       if (problems.length < 50) problems.push({ row: r + 1, why: !rec.d ? 'date missing' : !rec.b ? 'reference no. missing' : !rec.s ? 'distributor missing' : 'quantity missing or 0', value: row });
       continue;
@@ -389,7 +389,7 @@ export function parseAdminOrder(rows) {
     const q = toNumber(row[map.qty]);
     if (q === null || q <= 0) { skipped++; continue; }   // nothing to order on this line
     const num = (f) => (map[f] === undefined ? null : toNumber(row[map[f]]));
-    out.push({ n, p: text(row[map.pack]), q, t: col(row, 'tag'), d: col(row, 'dist'), note: col(row, 'note'),
+    out.push({ n: cleanName(n), p: cleanPack(text(row[map.pack])).pack, q, t: col(row, 'tag'), d: col(row, 'dist'), note: col(row, 'note'),
       c: num('closing'), mn: num('min'), mx: num('max'), s7: num('s7'), s15: num('s15'), s30: num('s30') });
   }
   return { rows: out, problems, skipped, headerRow,
