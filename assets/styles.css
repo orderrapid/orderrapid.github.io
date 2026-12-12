@@ -135,8 +135,11 @@ details { margin: 8px 0; } summary { cursor: pointer; color: var(--brand); font-
 
 /* modal & toast */
 .modal-wrap { position: fixed; inset: 0; background: rgba(20, 28, 25, .45); display: grid; place-items: center; z-index: 20; padding: 16px; }
-.modal { background: #fff; border-radius: 12px; padding: 22px; width: 100%; max-width: 440px; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
-.modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+/* a dialog never grows past the screen: its content scrolls and the buttons stay in view at the bottom */
+.modal { background: #fff; border-radius: 12px; padding: 22px; width: 100%; max-width: 440px; box-shadow: 0 10px 40px rgba(0,0,0,.2);
+  max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 10px; position: sticky; bottom: -22px; z-index: 2; background: #fff;
+  margin: 18px -22px -22px; padding: 12px 22px 22px; border-top: 1px solid #e6ece9; }
 .big-name { font-size: 1.5rem; font-weight: 750; color: var(--brand); margin: 6px 0; }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 10px 18px; border-radius: 8px; color: #fff; background: var(--ink); z-index: 30; box-shadow: 0 6px 20px rgba(0,0,0,.2); max-width: 90vw; }
 .toast.error { background: var(--bad); }
@@ -224,7 +227,7 @@ details.note summary { color: var(--ink); }
 .card.inner { box-shadow: none; border: 1px solid var(--line); margin: 12px 0; }
 .field.inline { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .field.inline span { margin: 0; }
-.modal form, form.modal { max-height: 92vh; overflow: auto; }
+
 /* Turn Around Time report */
 #tout h3 { margin-top: 26px; }
 #tout h4 { margin: 18px 0 6px; }
@@ -265,3 +268,9 @@ a.medlink:hover { color: var(--accent, #1f6f5c); }
 .ledger tr.k-sale td { color: var(--muted); }
 .ledger tr.k-sale td b { color: var(--ink); }
 .ledger tr.billrow > td { background: var(--bg); }
+/* Sheet summary boxes (clickable) */
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 10px 0 14px; }
+.stat-grid .stat { margin: 0; }
+.stat-btn { font: inherit; text-align: left; border: 2px solid transparent; cursor: pointer; }
+.stat-btn:hover { border-color: var(--line); }
+.stat-btn.on { border-color: var(--brand); }

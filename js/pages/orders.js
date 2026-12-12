@@ -1,4 +1,5 @@
 import { historyLink } from './history.js';
+import { drawSheetSummary } from './sheetsum.js';
 import { sb, check, state, rememberWarehouse, warehouseName, isRole } from '../db.js';
 import { esc, $, $$, fmtDate, fmtDateTime, fmtNum, toast, confirmBox, promptBox, warehouseOptions, downloadExcel, todayISO, readExcel } from '../ui.js';
 import { orderQty, daysOnShelf, GROUP_ORDER } from '../analysis.js';
@@ -20,6 +21,7 @@ const TABS = [
   ['short', 'Short in market'],
   ['late', 'Not arrived (24 h)'],
   ['history', 'Orders placed'],
+  ['sheetsum', 'Sheet summary'],
 ];
 
 export default {
@@ -71,7 +73,7 @@ export default {
     $('#recalc', el).onclick = () => load(true);
     $$('#tabs .tab', el).forEach((b) => (b.onclick = () => { tab = b.dataset.t; draw(); }));
 
-    let loadSeq = 0;   // a newer load (e.g. another warehouse chosen) wins over a slower older one
+    let loadSeq = 0, sheetSince = null;   // a newer load (e.g. another warehouse chosen) wins over a slower older one
     async function load(force = false) {
       const seq = ++loadSeq;
       const view = $('#view', el);
@@ -88,6 +90,8 @@ export default {
           $('#alerts', el).innerHTML = `<div class="note error">Could not recalculate: ${esc(e.message)}</div>`;
         }
       }
+      // when this sheet was read (database clock): Place order checks nobody ordered the same medicines since
+      const since = await sb.rpc('server_now').then(check).catch(() => null);
       const [sheet, up, fl, sl, al, dc, na] = await Promise.all([
         sb.rpc('order_sheet', { p_warehouse_id: Number(wh) }).then(check),
         sb.from('stock_uploads').select('created_at, file_name').eq('warehouse_id', Number(wh))
@@ -99,6 +103,7 @@ export default {
         sb.rpc('not_arrived', { p_warehouse_id: Number(wh) }).then(check).catch(() => null),   // also settles arrivals from purchases
       ]);
       if (seq !== loadSeq) return;
+      sheetSince = since;
       notArrived = na;
       adminLines = al; dupOf = dc;
       flags = fl;
@@ -224,6 +229,7 @@ export default {
       for (const k of Object.keys(pick)) { const n = pick[k]().length; const c = $(`[data-c="${k}"]`, el); if (c) c.textContent = n ? `(${fmtNum(n)})` : ''; }
       const view = $('#view', el);
       if (tab === 'history') return drawHistory(view);
+      if (tab === 'sheetsum') return drawSheetSummary(view);
       if (tab === 'short') return drawShort(view);
       if (tab === 'late') return drawLate(view);
       if (tab === 'order') return drawOrder(view);
@@ -550,12 +556,40 @@ export default {
           if ([...groups.keys()].some((d) => methodChoice.get(String(d)).m === 'other' && !(methodChoice.get(String(d)).note || '').trim())) return toast('For "Other", write how the order was placed', 'error');
           $('#place', view).disabled = true;
           try {
-            const res = await sb.rpc('place_orders', {
+            const send = (lines, force) => sb.rpc('place_orders', {
               p_warehouse_id: Number(whSel.value), p_note: $('#note', view).value,
-              p_lines: c.map((r) => ({ item_id: r.item_id, qty: finalQty(r), suggested: r.suggested || null, distributor_id: Number(distOf(r)), sugg_dist: r.admin?.distributor_id || null })),
+              p_lines: lines.map((r) => ({ item_id: r.item_id, qty: finalQty(r), suggested: r.suggested || null, distributor_id: Number(distOf(r)), sugg_dist: r.admin?.distributor_id || null })),
               p_methods: Object.fromEntries([...groups.keys()].map((d) => [String(d), { m: methodChoice.get(String(d)).m, note: methodChoice.get(String(d)).note || '' }])),
               p_expected: Object.fromEntries([...expected].filter(([, v]) => v).map(([d, v]) => [d, new Date(v).toISOString()])),
+              ...(sheetSince ? { p_since: sheetSince, p_force: force } : {}),
             }).then(check);
+            let res = await send(c, false);
+            // someone else ordered some of these after this sheet was opened: ask first, nothing placed yet
+            if (res && !Array.isArray(res) && res.already) {
+              const al = res.already, ids = new Set(al.map((x) => x.item_id));
+              let choice = 'drop';
+              const onDup = (e) => { if (e.target.name === 'dupc') choice = e.target.value; };
+              document.addEventListener('change', onDup);
+              const ok2 = await confirmBox({ title: 'Already ordered by someone else', wide: true, ok: 'Continue', cancel: 'Go back',
+                html: `<p><b>${ids.size}</b> of these medicines were ordered for <b>${esc(warehouseName(whSel.value))}</b> after you opened this Order Sheet:</p>
+                  <div class="modal-scroll"><table class="tbl compact"><tr><th>Medicine</th><th>Ordered by</th><th>When</th><th>To</th><th class="num">Qty</th><th>PO No.</th></tr>
+                  ${al.map((x) => `<tr><td>${esc(x.name)} <span class="muted small">${esc(x.pack || '')}</span></td><td>${esc(x.by || '')}</td><td>${fmtDateTime(x.at)}</td>
+                    <td>${esc(x.distributor || '')}</td><td class="num">${fmtNum(x.qty)}</td><td>${esc(x.order_no || '')}</td></tr>`).join('')}</table></div>
+                  <label class="check" style="margin-top:10px"><input type="radio" name="dupc" value="drop" checked> <b>Remove them and place the rest</b> (${fmtNum(c.length - c.filter((r) => ids.has(r.item_id)).length)} medicines)</label>
+                  <label class="check"><input type="radio" name="dupc" value="force"> Order them again anyway (e.g. the first order bounced, or a scheme)</label>` });
+              document.removeEventListener('change', onDup);
+              if (!ok2) { $('#place', view).disabled = false; ids.forEach((id) => { unticked.add(id); userTicked.delete(id); }); load(); return; }
+              if (choice === 'force') res = await send(c, true);
+              else {
+                const rest = c.filter((r) => !ids.has(r.item_id));
+                ids.forEach((id) => { unticked.add(id); userTicked.delete(id); });
+                if (!rest.length) { toast('Nothing left to place — all of them were already ordered'); $('#place', view).disabled = false; load(); return; }
+                groups.clear();
+                for (const r of rest) { const d = distOf(r) || ''; if (!groups.has(d)) groups.set(d, []); groups.get(d).push(r); }
+                c.splice(0, c.length, ...rest);
+                res = await send(rest, true);
+              }
+            }
             const when = fmtDateTime(new Date());
             const noOf = Object.fromEntries(res.map((x) => [String(x.distributor_id), x.order_no]));
             const placed = [...groups].map(([d, lines]) => ({ d, lines, no: noOf[String(d)] || '', sheet: sheetFor(when, distName(d), lines, noOf[String(d)]) }));
