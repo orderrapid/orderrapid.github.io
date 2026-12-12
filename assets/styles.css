@@ -37,8 +37,8 @@ code { background: var(--brand-soft); padding: 1px 5px; border-radius: 4px; }
 .brand.big { font-size: 1.15rem; margin-bottom: 18px; }
 .logo { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px;
   background: var(--brand); color: var(--brand-ink); font-size: 16px; }
-nav { display: flex; gap: 2px; flex: 1; overflow-x: auto; }
-nav a { padding: 17px 12px 15px; text-decoration: none; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; font-weight: 500; }
+nav { display: flex; gap: 0 2px; flex: 1; flex-wrap: wrap; min-width: 0; }   /* wraps to a second line instead of hiding items */
+nav a { padding: 16px 10px 14px; text-decoration: none; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; font-weight: 500; }
 nav a:hover { color: var(--ink); }
 nav a.on { color: var(--brand); border-bottom-color: var(--brand); }
 .who { display: flex; align-items: center; gap: 10px; }
