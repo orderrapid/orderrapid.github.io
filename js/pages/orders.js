@@ -53,7 +53,7 @@ export default {
     let flags = { mode: 'warn', days: 30, flags: new Map(), blocks: new Map() };
     let shortList = [], adminLines = [], dupOf = {}, notArrived = null;
     // Order Sheet tags: Urgent / Regular / Rare / Check Duplicate, and where the line came from
-    let tagFilter = '', srcFilter = '';
+    let tagFilter = '', srcFilter = '', distFilter = '';   // distFilter: '' all, 'none' no distributor yet, or a distributor id
     const TAG_LABEL = { urgent: 'Urgent', regular: 'Regular', rare: 'Rare', dup: 'Check Duplicate' };
     const TAG_ORDER = { urgent: 0, regular: 1, rare: 2, dup: 3 };
     const grpFilter = new Set();   // Order Sheet group filter (empty = all)
@@ -287,7 +287,15 @@ export default {
       const tagCounts = {}, srcCounts = { app: 0, admin: 0 };
       all1.forEach((r) => { tagCounts[r.tag] = (tagCounts[r.tag] || 0) + 1; srcCounts[r.admin ? 'admin' : 'app']++; });
       const all = all1.filter((r) => (!tagFilter || r.tag === tagFilter) && (!srcFilter || (srcFilter === 'admin') === !!r.admin));
-      const list = all.filter((r) => !grpFilter.size || grpFilter.has(grpKey(r.grp)));
+      // default distributor = Admin's suggestion, else the one last used, but never the one that just bounced it
+      const distOf = (r) => distChoice.has(r.item_id) ? distChoice.get(r.item_id)
+        : r.admin?.distributor_id ? r.admin.distributor_id
+        : (r.bounced && r.usual_distributor_id === r.bounce_dist_id ? '' : (r.usual_distributor_id ?? ''));
+      const inGrp = all.filter((r) => !grpFilter.size || grpFilter.has(grpKey(r.grp)));
+      const distCounts = new Map();
+      inGrp.forEach((r) => { const d = String(distOf(r) || 'none'); distCounts.set(d, (distCounts.get(d) || 0) + 1); });
+      if (distFilter && !distCounts.has(distFilter)) distFilter = '';
+      const list = inGrp.filter((r) => !distFilter || String(distOf(r) || 'none') === distFilter);
       const optsFor = (k) => [...new Set(all0.map((r) => r[k] || '(not set)'))].sort((a, b) => a.localeCompare(b));
       const grpCounts = {};
       all.forEach((r) => { const k = grpKey(r.grp); grpCounts[k] = (grpCounts[k] || 0) + 1; });
@@ -297,10 +305,7 @@ export default {
         sb.rpc('distributor_tat', { p_warehouse_id: Number(whSel.value) }).then(check).catch(() => ({})),   // usual delivery time
       ]);
       const distOpts = (sel) => `<option value="">Choose…</option>${dists.map((d) => `<option value="${d.id}" ${String(d.id) === String(sel ?? '') ? 'selected' : ''}>${esc(d.name)}${distTat[d.id] ? ` · avg ${fmtH(distTat[d.id].hours)}` : ''}</option>`).join('')}${canPlace ? '<option value="new">+ Add distributor…</option>' : ''}`;
-      // default distributor = the one last used, but never the one that just bounced it
-      const distOf = (r) => distChoice.has(r.item_id) ? distChoice.get(r.item_id)
-        : r.admin?.distributor_id ? r.admin.distributor_id
-        : (r.bounced && r.usual_distributor_id === r.bounce_dist_id ? '' : (r.usual_distributor_id ?? ''));
+      const dn = (id) => dists.find((d) => String(d.id) === String(id))?.name || 'Unknown distributor';
       view.innerHTML = `
         <div class="chips tags" id="tagf">
           <button class="chip ${tagFilter ? '' : 'on'}" data-tag="">All <span>${fmtNum(all1.length)}</span></button>
@@ -317,7 +322,13 @@ export default {
         <div class="filters" id="attrs">
           ${Object.keys(attr).map((k) => `<select data-k="${k}" class="${attr[k] ? 'set' : ''}"><option value="">All ${ATTR_LABEL[k].toLowerCase()}s</option>
             ${optsFor(k).map((v) => `<option ${attr[k] === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`).join('')}
-          ${Object.values(attr).some(Boolean) ? '<button class="btn ghost small" id="clrA">Clear filters</button>' : ''}
+          <select id="distF" class="${distFilter ? 'set' : ''}" title="Show only the medicines set to this distributor (Admin's suggestion or the one chosen on the line)">
+            <option value="">All distributors (${fmtNum(inGrp.length)})</option>
+            ${[...distCounts.entries()].filter(([d]) => d !== 'none').sort((a, b) => b[1] - a[1] || dn(a[0]).localeCompare(dn(b[0])))
+              .map(([d, n]) => `<option value="${d}" ${distFilter === d ? 'selected' : ''}>${esc(dn(d))} (${fmtNum(n)})</option>`).join('')}
+            ${distCounts.get('none') ? `<option value="none" ${distFilter === 'none' ? 'selected' : ''}>No distributor yet (${fmtNum(distCounts.get('none'))})</option>` : ''}
+          </select>
+          ${Object.values(attr).some(Boolean) || distFilter ? '<button class="btn ghost small" id="clrA">Clear filters</button>' : ''}
         </div>
         <div class="row">
           <input type="search" id="q" placeholder="Search in this list…">
@@ -411,12 +422,15 @@ export default {
         const c = chosen();
         const g = byDistributor();
         const missing = (g.get('') || []).length;
-        $('#sum', view).innerHTML = `<b>${fmtNum(c.length)}</b> medicines · <b>${fmtNum(c.reduce((a, r) => a + finalQty(r), 0))}</b> strips
+        const pb = $('#place', view);
+        if (pb) pb.textContent = distFilter && distFilter !== 'none' ? `Place order — ${dn(distFilter)} (${fmtNum(c.length)} medicine${c.length === 1 ? '' : 's'})` : 'Place order';
+        $('#sum', view).innerHTML = `${distFilter ? `<span class="pill">${distFilter === 'none' ? 'No distributor yet' : esc(dn(distFilter))} only</span> ` : ''}<b>${fmtNum(c.length)}</b> medicines · <b>${fmtNum(c.reduce((a, r) => a + finalQty(r), 0))}</b> strips
           ${canPlace ? `· <b>${[...g.keys()].filter(Boolean).length}</b> distributor(s)${missing ? ` · <span class="warn-text">${missing} without distributor</span>` : ''}` : ''}`;
       };
       $('#q', view).oninput = paint;
       $$('#attrs select', view).forEach((sel) => (sel.onchange = () => { attr[sel.dataset.k] = sel.value; drawOrder(view); }));
-      if ($('#clrA', view)) $('#clrA', view).onclick = () => { Object.keys(attr).forEach((k) => (attr[k] = '')); drawOrder(view); };
+      if ($('#clrA', view)) $('#clrA', view).onclick = () => { Object.keys(attr).forEach((k) => (attr[k] = '')); distFilter = ''; drawOrder(view); };
+      $('#distF', view).onchange = (e) => { distFilter = e.target.value; drawOrder(view); };
       $$('#tagf .chip[data-tag]', view).forEach((b) => (b.onclick = () => { tagFilter = b.dataset.tag; drawOrder(view); }));
       $$('#tagf .chip[data-src]', view).forEach((b) => (b.onclick = () => { srcFilter = srcFilter === b.dataset.src ? '' : b.dataset.src; drawOrder(view); }));
       if ($('#aoUp', view)) $('#aoUp', view).onclick = () => uploadAdminSheet();
@@ -632,7 +646,7 @@ export default {
             const r = await sb.rpc('import_admin_order', { p_warehouse_id: Number(whSel.value), p_file: file.name, p_rows: parsed.rows }).then(check);
             wrap.remove();
             toast(`${r.lines} medicine(s) added to the Order Sheet${r.replaced ? ` (${r.replaced} replaced an earlier Admin line)` : ''}${r.new_items ? ` · ${r.new_items} new to the item master` : ''}`);
-            srcFilter = ''; tagFilter = '';
+            srcFilter = ''; tagFilter = ''; distFilter = '';
             load();
           } catch (err) { toast(err.message, 'error'); $('#aoGo', wrap).disabled = false; }
         };
@@ -733,7 +747,7 @@ export default {
         sb.from('orders').select('*').eq('warehouse_id', Number(whSel.value))
           .gte('placed_at', `${H.from}T00:00:00+05:30`).lte('placed_at', `${H.to}T23:59:59+05:30`)
           .order('placed_at', { ascending: false }).limit(1000).then(check),
-        sb.from('distributors').select('id, name').order('name').then(check),
+        sb.from('distributors').select('id, name, merged_into').order('name').then(check).then((r) => r.filter((d) => !d.merged_into)),
         isRole('admin') ? sb.from('profiles').select('user_id, full_name').then(check) : Promise.resolve([]),
       ]);
       // bounced lines per order, for the status and the bounce report

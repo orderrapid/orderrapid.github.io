@@ -43,6 +43,19 @@ export default {
             (eVital name and pack, their name and pack). Medicines the team already mapped are not changed; a pair whose pack differs becomes a suggestion to check.</span></label>
         <div id="mwork"></div>
       </div>` : ''}
+      ${isAdmin ? `<div class="card" id="mergecard">
+        <h3 style="margin-top:0">Merge distributors (Admin)</h3>
+        <p class="muted small">When one distributor appears under two names — e.g. orders to <b>Retailer Shakti</b> but bills from <b>SASTASUNDAR HEALTHBUDDY LIMITED</b>,
+          or two spellings of the same name — join them. All orders, purchase bills, returns, Admin sheet lines and lists move to the name you keep,
+          and later files that still use the old name go to the kept one automatically. This cannot be undone.</p>
+        <div id="mgsugg"></div>
+        <div class="filters">
+          <label class="small">Keep <select id="mkeep"><option value="">Choose…</option></select></label>
+          <label class="small">Merge into it <select id="mmerge"><option value="">Choose…</option></select></label>
+          <button class="btn primary" id="mgo2">Check and merge…</button>
+        </div>
+        <details id="mgall"><summary>All distributors and how much each is used</summary><div id="mgtab"><div class="loading">Loading…</div></div></details>
+      </div>` : ''}
       <div class="card" id="mapcard" style="display:none">
         <div class="filters" style="justify-content:space-between">
           <h3 style="margin:0" id="maptitle"></h3>
@@ -62,7 +75,7 @@ export default {
 
     async function loadStatus() {
       [dists, status] = await Promise.all([
-        sb.from('distributors').select('id, name').order('name').then(check),
+        sb.from('distributors').select('id, name, merged_into').order('name').then(check).then((r) => r.filter((d) => !d.merged_into)),
         sb.rpc('dist_list_status').then(check),
       ]);
       const has = new Set(status.filter((s) => s.uploaded_at).map((s) => s.distributor_id));
@@ -327,6 +340,70 @@ export default {
       }
     }
 
+    // ---------------- merge distributors (Admin) ----------------
+    async function loadMerge() {
+      const box = $('#mergecard', el); if (!box) return;
+      let use;
+      try { use = await sb.rpc('distributor_usage').then(check); }
+      catch (e) { $('#mgtab', box).innerHTML = `<div class="note error">${esc(e.message)}${/distributor_usage/.test(e.message) ? ' — run SQL file 29 first.' : ''}</div>`; return; }
+      const label = (d) => `${d.name} — ${fmtNum(d.orders)} orders · ${fmtNum(d.bills)} bills`;
+      const opts = (v) => `<option value="">Choose…</option>${use.map((d) => `<option value="${d.id}" ${String(d.id) === v ? 'selected' : ''}>${esc(label(d))}</option>`).join('')}`;
+      const ks = $('#mkeep', box), ms = $('#mmerge', box);
+      const setPair = (keep, merge) => { ks.innerHTML = opts(String(keep || '')); ms.innerHTML = opts(String(merge || '')); };
+      setPair(ks.value, ms.value);
+      // names that look like the same distributor ("Aadhikant Pharma Pvt Ltd" / "Aadikanth Pharma Private Limited")
+      const STOP = ['pvt', 'ltd', 'private', 'limited', 'pharma', 'pharmaceuticals', 'pharmaceutical', 'the', 'and', 'health', 'healthcare', 'medical', 'medicos', 'agency', 'agencies', 'distributors', 'distributor', 'enterprises', 'traders', 'company', 'india', 'llp'];
+      const sk = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !STOP.includes(w))
+        .map((w) => w.replace(/h/g, '').replace(/(.)\1+/g, '$1'));
+      const pairs = [];
+      for (let i = 0; i < use.length; i++) for (let j = i + 1; j < use.length; j++) {
+        const a = sk(use[i].name), b = sk(use[j].name);
+        if (a.length && b.length && a.some((w) => w.length >= 4 && b.some((x) => x === w || (x.length >= 5 && w.length >= 5 && x.slice(0, 5) === w.slice(0, 5))))) {
+          const [k, m] = (use[j].bills + use[j].orders > use[i].bills + use[i].orders) ? [use[j], use[i]] : [use[i], use[j]];
+          pairs.push([k, m]);
+        }
+      }
+      $('#mgsugg', box).innerHTML = pairs.length ? `<p class="small"><b>These look like the same distributor — check:</b></p>
+        <div class="chips">${pairs.slice(0, 20).map(([k, m]) => `<button class="chip" data-k="${k.id}" data-m="${m.id}">${esc(m.name)} → ${esc(k.name)}</button>`).join('')}</div>` : '';
+      $$('#mgsugg .chip', box).forEach((c) => (c.onclick = () => setPair(c.dataset.k, c.dataset.m)));
+      $('#mgtab', box).innerHTML = `<div class="scroll"><table class="tbl"><tr><th>Distributor</th><th class="num">Orders</th><th>Last order</th><th class="num">Bills</th><th>Last bill</th>
+        <th class="num">Returns</th><th class="num">Admin sheet lines</th><th class="num">List medicines</th><th>Also known as</th></tr>
+        ${use.map((d) => `<tr><td>${esc(d.name)}${d.active ? '' : ' <span class="muted small">(hidden)</span>'}</td><td class="num">${fmtNum(d.orders)}</td><td>${d.last_order ? fmtDate(d.last_order.slice(0, 10)) : ''}</td>
+          <td class="num">${fmtNum(d.bills)}</td><td>${d.last_bill ? fmtDate(d.last_bill) : ''}</td><td class="num">${fmtNum(d.returns)}</td>
+          <td class="num">${fmtNum(d.admin_lines)}</td><td class="num">${fmtNum(d.list_items)}</td><td class="small">${esc((d.aliases || []).join(', '))}</td></tr>`).join('')}</table></div>`;
+      $('#mgo2', box).onclick = async () => {
+        const keep = ks.value, merge = ms.value;
+        if (!keep || !merge) { toast('Choose both distributors', 'error'); return; }
+        if (keep === merge) { toast('Choose two different distributors', 'error'); return; }
+        let c;
+        try { c = await sb.rpc('merge_distributors', { p_keep: Number(keep), p_merge: Number(merge), p_dry: true }).then(check); }
+        catch (e) { toast(e.message, 'error'); return; }
+        const row = (t, n, extra = '') => n ? `<tr><td>${t}</td><td class="num">${fmtNum(n)}</td><td class="small muted">${extra}</td></tr>` : '';
+        const ok = await confirmBox({ title: 'Merge distributors?', ok: 'Merge', danger: true, wide: true, html: `
+          <p><b>${esc(c.merge)}</b> will be joined into <b>${esc(c.keep)}</b>.</p>
+          <table class="tbl"><tr><th>What moves to ${esc(c.keep)}</th><th class="num">Count</th><th></th></tr>
+            ${row('Orders', c.orders)}${row('Order lines (suggested / bounced-to)', c.order_lines)}
+            ${row('Purchase bills', c.bills, `${fmtNum(c.purchase_lines)} lines${c.same_bill_twice ? ` — ${fmtNum(c.same_bill_twice)} lines were uploaded under both names and are counted once` : ''}`)}
+            ${row('Purchase return lines', c.returns, c.same_return_twice ? `${fmtNum(c.same_return_twice)} uploaded under both names — counted once` : '')}
+            ${row('Admin order sheet lines', c.admin_lines)}${row('Distributor lists', c.lists, c.list_items ? `${fmtNum(c.list_items)} medicines${c.list_items_both ? `, ${fmtNum(c.list_items_both)} already in ${esc(c.keep)}'s list (kept as theirs)` : ''}` : '')}
+            ${[c.orders, c.order_lines, c.purchase_lines, c.returns, c.admin_lines, c.lists].some(Boolean) ? '' : '<tr><td colspan="3" class="muted">Nothing is linked to it yet.</td></tr>'}
+          </table>
+          <p class="small">"${esc(c.merge)}" will disappear from the lists. Files that still say "${esc(c.merge)}" will go to ${esc(c.keep)} automatically.
+            Orders now under ${esc(c.keep)} are checked again against its purchase bills, so arrivals can be marked. <b>This cannot be undone.</b></p>` });
+        if (!ok) return;
+        $('#mgo2', box).disabled = true;
+        try {
+          await sb.rpc('merge_distributors', { p_keep: Number(keep), p_merge: Number(merge), p_dry: false }).then(check);
+          toast(`${c.merge} merged into ${c.keep}`);
+          ks.value = ''; ms.value = '';
+          await loadStatus(); await loadMerge();
+          if (cur.d && String(cur.d) === merge) { cur.d = Number(keep); loadMap(); }
+        } catch (e) { toast(e.message, 'error'); }
+        $('#mgo2', box).disabled = false;
+      };
+    }
+
     await loadStatus();
+    if (isAdmin) loadMerge();
   },
 };
