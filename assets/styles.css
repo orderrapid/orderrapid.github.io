@@ -274,3 +274,5 @@ a.medlink:hover { color: var(--accent, #1f6f5c); }
 .stat-btn { font: inherit; text-align: left; border: 2px solid transparent; cursor: pointer; }
 .stat-btn:hover { border-color: var(--line); }
 .stat-btn.on { border-color: var(--brand); }
+tr.saved td { background: #e8f6ee; transition: background .3s; }
+select.breason.empty, select.btype.empty { border-color: var(--warn); background: var(--warn-soft); }

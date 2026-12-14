@@ -5,7 +5,10 @@ import { esc, $, $$, fmtDate, fmtDateTime, fmtNum, downloadExcel, todayISO } fro
 const isoDaysAgo = (n) => new Date(Date.now() + 330 * 60000 - n * 86400000).toISOString().slice(0, 10);
 const METHOD = { call: 'Call', pharmarack: 'Pharmarack', excel: 'Excel sheet shared', software: 'Distributor software', other: 'Other' };
 const KINDS = [['sale', 'Sales'], ['purchase', 'Purchases'], ['return', 'Returns'], ['order', 'Orders'], ['arrived', 'Arrived'], ['bounced', 'Bounced'],
-  ['stock', 'Stock counts'], ['admin_sheet', 'Admin sheet'], ['short', 'Short in market'], ['blocked', 'Blocked'], ['discontinued', 'Discontinued']];
+  ['stock', 'Stock counts'], ['admin_sheet', 'Admin sheet'], ['cust_bounce', 'Customer bounce'], ['short', 'Short in market'], ['blocked', 'Blocked'], ['discontinued', 'Discontinued']];
+const BOUNCE_REASON = { first_enquiry: 'First Time Enquiry', our_mistake: 'Our Mistake', stock_out: 'Sudden Stock out', slow: 'Very Slow Moving Item',
+  jit: 'JIT', available: 'Already available', others: 'Others', short: 'Short in market', monopoly: 'Monopolic Item' };
+const BOUNCE_TYPE = { non_medicine: 'Non Medicine', acute: 'Acute', chronic: 'Chronic' };
 const KIND_LABEL = Object.fromEntries(KINDS.map(([k, l]) => [k, l.replace(/s$/, '')]));
 const PERIODS = [[7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [365, 'Last 1 year'], [0, 'All history']];
 
@@ -87,6 +90,7 @@ export default {
         case 'bounced': return { what: 'Bounced', det: `${wh}PO ${esc(e.no || '')} · ${esc(e.dist)} · ${fmtNum(e.ordered)} ordered${e.other ? ` · <b>bought from ${esc(e.other)}</b>` : ' · nothing came'}`, qty: '', cls: 'down' };
         case 'stock': return { what: 'Stock count', det: `${wh}${fmtNum(e.loose)} loose · ${esc(e.file || '')}`, qty: e.qty != null ? fmtNum(e.qty) : '' };
         case 'admin_sheet': return { what: 'Admin order sheet', det: `${wh}Qty ${fmtNum(e.qty)}${e.tag ? ` · ${esc(e.tag)}` : ''}${e.sugg ? ` · suggested ${esc(e.sugg)}` : ''}${e.note ? ` · "${esc(e.note)}"` : ''} · by ${esc(e.by || '')}${e.done ? ' · ordered' : e.removed ? ' · removed' : ''}`, qty: '' };
+        case 'cust_bounce': return { what: 'Customer bounce', det: `${wh}Store did not have it${e.qty != null ? ` · ${fmtNum(e.qty)} asked` : ''}${e.reason ? ` · <b>${esc(BOUNCE_REASON[e.reason] || e.reason)}${e.reason === 'others' && e.other ? `: ${esc(e.other)}` : ''}</b>` : ' · <span class="warn-text">reason not filled</span>'}${e.type ? ` · ${esc(BOUNCE_TYPE[e.type] || e.type)}` : ''}${e.by ? ` · by ${esc(e.by)}` : ''}`, qty: '', cls: 'down' };
         case 'short': return { what: 'Short in market', det: `${wh}${esc(e.kind || '')}${e.note ? ` · ${esc(e.note)}` : ''} · by ${esc(e.by || '')}`, qty: '' };
         case 'blocked': return { what: 'Blocked', det: `${wh}${esc(e.reason || '')} · by ${esc(e.by || '')}`, qty: '' };
         case 'discontinued': return { what: 'Discontinued', det: wh, qty: '' };

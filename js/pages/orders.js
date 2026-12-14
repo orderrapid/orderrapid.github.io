@@ -1,5 +1,6 @@
 import { historyLink } from './history.js';
 import { drawSheetSummary } from './sheetsum.js';
+import { drawBounce } from './bounce.js';
 import { sb, check, state, rememberWarehouse, warehouseName, isRole } from '../db.js';
 import { esc, $, $$, fmtDate, fmtDateTime, fmtNum, toast, confirmBox, promptBox, warehouseOptions, downloadExcel, todayISO, readExcel } from '../ui.js';
 import { orderQty, daysOnShelf, GROUP_ORDER } from '../analysis.js';
@@ -22,6 +23,7 @@ const TABS = [
   ['late', 'Not arrived (24 h)'],
   ['history', 'Orders placed'],
   ['sheetsum', 'Sheet summary'],
+  ['bounce', 'Medicine bounce'],
 ];
 
 export default {
@@ -230,6 +232,7 @@ export default {
       const view = $('#view', el);
       if (tab === 'history') return drawHistory(view);
       if (tab === 'sheetsum') return drawSheetSummary(view);
+      if (tab === 'bounce') return drawBounce(view);
       if (tab === 'short') return drawShort(view);
       if (tab === 'late') return drawLate(view);
       if (tab === 'order') return drawOrder(view);

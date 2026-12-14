@@ -59,6 +59,14 @@ export const COLUMNS = {
     qty:  ['totalquantity', 'quantity', 'qty', 'returnqty', 'totalqty', 'qtyloose', 'looseqty'],
   },
   // Admin's own order sheet
+  bounce: {
+    name: ['medicinename', 'medicinesname', 'itemname', 'productname', 'medicine', 'bouncemedicine', 'bounceitem', 'item'],
+    pack: ['packsize', 'pack'],
+    qty:  ['qty', 'quantity', 'qtystrip', 'qtystrips', 'bounceqty', 'demandqty', 'requiredqty'],
+    date: ['date', 'bouncedate', 'billdate', 'enquirydate'],
+    cust: ['customername', 'customer', 'patientname', 'patient', 'mobileno', 'mobile', 'customermobile'],
+    note: ['note', 'notes', 'remark', 'remarks', 'comment', 'comments'],
+  },
   adminorder: {
     name: ['medicinename', 'medicinesname', 'itemname', 'productname', 'medicine'],
     pack: ['packsize', 'pack'],
@@ -93,6 +101,7 @@ const REQUIRED = {
   purchase: ['date', 'bill', 'dist', 'name', 'pack', 'qty'],
   dupes: ['name', 'pack', 'decision'],
   adminorder: ['name', 'pack', 'qty'],
+  bounce: ['name'],
   returns: ['date', 'ref', 'dist', 'name', 'pack', 'qty'],
   details: ['name', 'pack'],
 };
@@ -396,6 +405,22 @@ export function parseAdminOrder(rows) {
     found: ['tag', 'closing', 'min', 'max', 's7', 's15', 's30', 'dist', 'note'].filter((f) => f in map) };
 }
 
+// Medicine bounce list (store did not have what a customer asked for): only the medicine name is required
+export function parseBounce(rows) {
+  const { headerRow, map } = findColumns(rows, 'bounce');
+  const out = [], problems = [];
+  const col = (row, f) => (map[f] === undefined ? '' : text(row[map[f]]));
+  for (let r = headerRow + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const n = text(row[map.name]);
+    if (isJunk(n)) continue;
+    const q = map.qty === undefined ? null : toNumber(row[map.qty]);
+    const d = map.date === undefined ? null : toISODate(row[map.date]);
+    out.push({ n: cleanName(n), p: cleanPack(col(row, 'pack')).pack, q, d, c: col(row, 'cust'), note: col(row, 'note') });
+  }
+  return { rows: out, problems, skipped: 0, headerRow, found: ['pack', 'qty', 'date', 'cust', 'note'].filter((f) => f in map) };
+}
+
 export function parseDupes(rows) {
   const { headerRow, map } = findColumns(rows, 'dupes');
   const out = [];
@@ -433,7 +458,7 @@ export function parseWorkbook(XLSX, data, kind) {
     return { sheet: best.sheet, ...parseDistList(best.rows) };
   }
   const { sheet, rows } = pickSheet(XLSX, wb, kind);
-  const parser = { sales: parseSales, stock: parseStock, items: parseItemMaster, purchase: parsePurchase, dupes: parseDupes, details: parseDetails, adminorder: parseAdminOrder, returns: parseReturns }[kind];
+  const parser = { sales: parseSales, stock: parseStock, items: parseItemMaster, purchase: parsePurchase, dupes: parseDupes, details: parseDetails, adminorder: parseAdminOrder, bounce: parseBounce, returns: parseReturns }[kind];
   return { sheet, ...parser(rows) };
 }
 
