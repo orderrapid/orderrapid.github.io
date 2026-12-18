@@ -16,7 +16,7 @@ import users from './pages/users.js';
 // Each screen says which roles may open it. The database enforces the
 // same rules, so hiding a menu item is for tidiness, not security.
 const PAGES = { home, orders, history: medHistory, purchases, distlists, reports, sales, stock, items, warehouses, users };
-const ROLE_LABEL = { admin: 'Admin', manager: 'Manager', purchase: 'Purchase Team', pending: 'Waiting for approval' };
+const ROLE_LABEL = { admin: 'Admin', manager: 'Manager', purchase: 'Purchase Team', pending: 'Waiting for approval', pilot: 'Pilot', store: 'Store team' };
 
 const app = $('#app');
 
@@ -42,6 +42,7 @@ async function boot() {
   try {
     await loadProfile();
     if (!state.profile || !state.profile.active || role() === 'pending') return renderWaiting();
+    if (['pilot', 'store'].includes(role())) { location.replace('ops/'); return; }   // they only use the Arrangement app
     await loadWarehouses();
     renderShell();
     route();
@@ -117,6 +118,7 @@ function renderShell() {
       <div class="brand"><span class="logo">℞</span>${esc(APP_NAME)}</div>
       <nav id="nav">${menu.map(([k, p]) => `<a href="#/${k}" data-k="${k}">${esc(p.title)}</a>`).join('')}</nav>
       <div class="who">
+        <a class="btn ghost small" href="ops/">Arrangements</a>
         <span class="badge ${role()}">${esc(state.profile.full_name || state.profile.email)} · ${ROLE_LABEL[role()]}</span>
         <button class="btn ghost small" id="out">Sign out</button>
       </div>

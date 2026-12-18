@@ -457,6 +457,10 @@ export function parseWorkbook(XLSX, data, kind) {
     if (!best || !best.rows.length) throw new Error('The file is empty.');
     return { sheet: best.sheet, ...parseDistList(best.rows) };
   }
+  if (kind === 'rioarr') {   // Rio "Distributor Items" export (Arrangement app)
+    const name = wb.SheetNames.find((n) => /distributor/i.test(n)) || wb.SheetNames[0];
+    return { sheet: name, ...parseRioArrangement(XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: false })) };
+  }
   const { sheet, rows } = pickSheet(XLSX, wb, kind);
   const parser = { sales: parseSales, stock: parseStock, items: parseItemMaster, purchase: parsePurchase, dupes: parseDupes, details: parseDetails, adminorder: parseAdminOrder, bounce: parseBounce, returns: parseReturns }[kind];
   return { sheet, ...parser(rows) };
@@ -633,4 +637,57 @@ export function parseMappingSheets(XLSX, wb) {
     })).filter((r) => r.t && (r.en || r.eg)) });
   }
   return out;
+}
+
+
+// ---------------------------------------------------------------------
+// Rio "Distributor Items" export (customer orders to arrange). Headings:
+// Scheduled Date & Time | Created Date & Time | Order # | Customer Name | Customer Phone |
+// Item Name | Pack Size | Qty | Distributor Name | Rx | Unit Price | Line Total
+// Dates come as text "2026-12-16, 8:53 pm" (India time) or as Excel dates.
+// ---------------------------------------------------------------------
+export function rioTime(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number') {   // Excel serial date, India time
+    const ms = Math.round((v - 25569) * 86400000);
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}T${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:00+05:30`;
+  }
+  const s = String(v).trim();
+  if (/^unschedul/i.test(s)) return null;
+  const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[,\sT]*(\d{1,2})?(?::(\d{2}))?(?::\d{2})?\s*(am|pm)?/i)
+         || null;
+  let y, mo, d, h = 0, mi = 0, ap;
+  if (m) { [, y, mo, d] = m; h = Number(m[4] || 0); mi = Number(m[5] || 0); ap = m[6]; }
+  else {
+    const m2 = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})[,\s]*(\d{1,2})?(?::(\d{2}))?\s*(am|pm)?/i);
+    if (!m2) return null;
+    [, d, mo, y] = m2; h = Number(m2[4] || 0); mi = Number(m2[5] || 0); ap = m2[6];
+  }
+  if (ap) { ap = ap.toLowerCase(); if (ap === 'pm' && h < 12) h += 12; if (ap === 'am' && h === 12) h = 0; }
+  const p = (n) => String(n).padStart(2, '0');
+  return `${y}-${p(mo)}-${p(d)}T${p(h)}:${p(mi)}:00+05:30`;
+}
+
+export function parseRioArrangement(rows) {
+  const norm = (h) => String(h ?? '').toLowerCase().replace(/[^a-z#]/g, '');
+  let hr = rows.findIndex((r) => (r || []).some((c) => norm(c) === 'order#') && (r || []).some((c) => norm(c) === 'itemname'));
+  if (hr < 0) throw new Error('This does not look like the Rio "Distributor Items" export — no "Order #" and "Item Name" headings found.');
+  const H = rows[hr].map(norm);
+  const at = (...names) => { for (const n of names) { const i = H.indexOf(n); if (i >= 0) return i; } return -1; };
+  const c = { sch: at('scheduleddatetime', 'scheduleddate'), cr: at('createddatetime', 'createddate'), o: at('order#'),
+    cu: at('customername'), ph: at('customerphone', 'phone'), n: at('itemname'), p: at('packsize'), q: at('qty', 'quantity'),
+    d: at('distributorname'), rx: at('rx'), up: at('unitprice'), lt: at('linetotal') };
+  const g = (r, i) => (i < 0 ? null : r[i]);
+  const out = [];
+  for (let i = hr + 1; i < rows.length; i++) {
+    const r = rows[i] || [];
+    const o = text(g(r, c.o)), n = text(g(r, c.n));
+    if (!o || !n) continue;
+    out.push({ o, n, p: text(g(r, c.p)), c: text(g(r, c.cu)), ph: text(g(r, c.ph)), q: toNumber(g(r, c.q)),
+      rx: /^y/i.test(text(g(r, c.rx))), up: toNumber(g(r, c.up)), lt: toNumber(g(r, c.lt)),
+      sch: rioTime(g(r, c.sch)), cr: rioTime(g(r, c.cr)), d: text(g(r, c.d)) });
+  }
+  return { rows: out, orders: new Set(out.map((x) => x.o)).size, problems: [] };
 }
