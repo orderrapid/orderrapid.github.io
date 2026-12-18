@@ -6,6 +6,8 @@ const ROLES = [
   ['purchase', 'Purchase Team'],
   ['manager', 'Manager'],
   ['admin', 'Admin'],
+  ['pilot', 'Pilot (Arrangement app)'],
+  ['store', 'Store team (Arrangement app)'],
 ];
 
 export default {
@@ -23,7 +25,7 @@ export default {
         <p class="muted">New people sign up from the login page, then you give them a role here.
           If someone forgets their password, use <b>Set password</b> and tell them the new one.</p>
         <div class="scroll"><table class="tbl">
-          <tr><th>Name</th><th>Email</th><th>Joined</th><th>Role</th><th>Access</th><th></th></tr>
+          <tr><th>Name</th><th>Email</th><th>Joined</th><th>Role</th><th>Area <span class="muted small">(Pilot / Store)</span></th><th>Access</th><th></th></tr>
           ${rows.map((u) => {
             const me = u.user_id === state.profile.user_id;
             return `<tr data-id="${u.user_id}" class="${u.role === 'pending' ? 'flag' : ''}">
@@ -31,6 +33,8 @@ export default {
               <td>${esc(u.email)}</td><td>${fmtDate(u.created_at)}</td>
               <td><select class="role" ${me ? 'disabled title="You can\'t change your own role"' : ''}>
                 ${ROLES.map(([v, l]) => `<option value="${v}" ${u.role === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+              <td>${['pilot', 'store'].includes(u.role) ? `<select class="area"><option value="">${u.role === 'store' ? 'Choose…' : 'Any'}</option>
+                ${state.warehouses.map((w) => `<option value="${w.id}" ${String(u.ops_warehouse_id) === String(w.id) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}</td>
               <td>${me ? 'On' : `<button class="btn ghost small act" data-a="${u.active}">${u.active ? 'On — block' : 'Blocked — allow'}</button>`}</td>
               <td><button class="btn ghost small pw">Set password</button></td></tr>`;
           }).join('')}
@@ -40,6 +44,10 @@ export default {
     $$('select.role', el).forEach((s) => (s.onchange = async () => {
       try { await sb.from('profiles').update({ role: s.value }).eq('user_id', s.closest('tr').dataset.id).then(check); toast('Role saved'); this.render(el); }
       catch (e) { toast(e.message, 'error'); }
+    }));
+    $$('select.area', el).forEach((s) => (s.onchange = async () => {
+      try { await sb.from('profiles').update({ ops_warehouse_id: s.value ? Number(s.value) : null }).eq('user_id', s.closest('tr').dataset.id).then(check); toast('Area saved'); }
+      catch (e) { toast(/ops_warehouse_id/.test(e.message) ? 'Run SQL file 32 first' : e.message, 'error'); }
     }));
     $$('button.act', el).forEach((b) => (b.onclick = async () => {
       const on = b.dataset.a === 'true';
