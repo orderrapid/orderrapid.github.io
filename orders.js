@@ -1,0 +1,1058 @@
+import { historyLink } from './history.js';
+import { drawSheetSummary } from './sheetsum.js';
+import { drawBounce } from './bounce.js';
+import { sb, check, state, rememberWarehouse, warehouseName, isRole } from '../db.js';
+import { esc, $, $$, fmtDate, fmtDateTime, fmtNum, toast, confirmBox, promptBox, warehouseOptions, downloadExcel, todayISO, readExcel } from '../ui.js';
+import { orderQty, daysOnShelf, GROUP_ORDER } from '../analysis.js';
+import { levelsStatus, recalculate, loadSettings } from '../levels.js';
+import { orderSheetFlags, bnsLabel } from '../bns.js';
+import { fmtH } from '../tat.js';
+
+const SHOW = 500;   // rows drawn per tab; the download has everything
+export const METHODS = [['call', 'Call'], ['pharmarack', 'Pharmarack'], ['excel', 'Excel sheet shared'], ['software', 'Distributor software'], ['other', 'Other']];
+const methodLabel = (o) => o.method === 'other' && o.method_note ? `Other: ${o.method_note}` : (METHODS.find(([v]) => v === o.method) || [, o.method])[1];
+
+const TABS = [
+  ['order', 'Order Sheet'],
+  ['checked', 'No order needed'],
+  ['decide', 'New – Decide'],
+  ['over', 'Too Much Stock'],
+  ['notorder', 'Not Ordering'],
+  ['slow', 'Slow Medicines'],
+  ['short', 'Short in market'],
+  ['late', 'Not arrived (24 h)'],
+  ['history', 'Orders placed'],
+  ['sheetsum', 'Sheet summary'],
+  ['bounce', 'Medicine bounce'],
+];
+
+export default {
+  title: 'Orders',
+  roles: ['admin', 'purchase', 'manager'],
+  async render(el) {
+    const canPlace = isRole('admin', 'purchase');
+    el.classList.add('wide-page');
+    el.innerHTML = `
+      <h1>Orders</h1>
+      <div class="card">
+        <div class="form-row">
+          <label class="field"><span>Warehouse</span>
+            <select id="wh">${warehouseOptions(state.warehouses, state.warehouseId)}</select></label>
+          <div class="field status-box" id="fresh"></div>
+          <button class="btn ghost small" id="recalc" title="Work out Min / Max again from the latest sales">Recalculate</button>
+        </div>
+        <div id="alerts"></div>
+      </div>
+      <div class="card">
+        <div class="tabs-inline" id="tabs">${TABS.map(([k, l]) => `<button class="tab" data-t="${k}">${l} <span class="count" data-c="${k}"></span></button>`).join('')}</div>
+        <div id="view"><div class="loading">Loading…</div></div>
+      </div>`;
+
+    const whSel = $('#wh', el);
+    const hl = (id, name) => (id ? historyLink(id, name, whSel.value).replace('<a ', '<a target="_blank" ') : esc(name));
+    let rows = [], cfg = {}, tab = 'order', stockAt = null, extra = new Map();
+    try { const t = sessionStorage.getItem('ordersTab'); if (t) { tab = t; sessionStorage.removeItem('ordersTab'); } } catch { /* storage blocked */ }
+    // extra: medicines added by hand to the order (item_id -> qty)
+    const qtyEdits = new Map(), unticked = new Set(), userTicked = new Set();
+    let flags = { mode: 'warn', days: 30, flags: new Map(), blocks: new Map() };
+    let shortList = [], adminLines = [], dupOf = {}, notArrived = null;
+    // Order Sheet tags: Urgent / Regular / Rare / Check Duplicate, and where the line came from
+    let tagFilter = '', srcFilter = '', distFilter = '';   // distFilter: '' all, 'none' no distributor yet, or a distributor id
+    const TAG_LABEL = { urgent: 'Urgent', regular: 'Regular', rare: 'Rare', dup: 'Check Duplicate' };
+    const TAG_ORDER = { urgent: 0, regular: 1, rare: 2, dup: 3 };
+    const grpFilter = new Set();   // Order Sheet group filter (empty = all)
+    const attr = { category: '', ailment: '', manufacturer: '', brand: '' };   // Order Sheet detail filters
+    const ATTR_LABEL = { category: 'Category', ailment: 'Ailment', manufacturer: 'Manufacturer', brand: 'Brand' };
+    const attrOk = (r) => Object.entries(attr).every(([k, v]) => !v || (r[k] || '(not set)') === v);
+    let more = false, dists = [], distTat = {};
+    // 'YYYY-MM-DDTHH:MM' in local time, for <input type=datetime-local>
+    const localInput = (d) => { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 16); };
+    const distChoice = new Map();   // item_id -> distributor chosen on this screen
+    const methodChoice = new Map(); // distributor_id -> { m: how the order is placed, note }
+    try { more = localStorage.getItem('orderMoreCols') === '1'; } catch { /* ignore */ }
+
+    whSel.onchange = () => { rememberWarehouse(whSel.value); extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); load(); };
+    $('#recalc', el).onclick = () => load(true);
+    $$('#tabs .tab', el).forEach((b) => (b.onclick = () => { tab = b.dataset.t; draw(); }));
+
+    let loadSeq = 0, sheetSince = null;   // a newer load (e.g. another warehouse chosen) wins over a slower older one
+    async function load(force = false) {
+      const seq = ++loadSeq;
+      const view = $('#view', el);
+      view.innerHTML = '<div class="loading">Loading…</div>';
+      $('#alerts', el).innerHTML = '';
+      const wh = whSel.value;
+      cfg = await loadSettings();
+      let st = await levelsStatus(wh);
+      if (st.salesUpTo && (st.stale || force)) {
+        try {
+          await recalculate(wh, (m) => { view.innerHTML = `<div class="loading">${esc(m)} (${esc(warehouseName(wh))})</div>`; });
+          st = await levelsStatus(wh);
+        } catch (e) {
+          $('#alerts', el).innerHTML = `<div class="note error">Could not recalculate: ${esc(e.message)}</div>`;
+        }
+      }
+      // when this sheet was read (database clock): Place order checks nobody ordered the same medicines since
+      const since = await sb.rpc('server_now').then(check).catch(() => null);
+      const [sheet, up, fl, sl, al, dc, na] = await Promise.all([
+        sb.rpc('order_sheet', { p_warehouse_id: Number(wh) }).then(check),
+        sb.from('stock_uploads').select('created_at, file_name').eq('warehouse_id', Number(wh))
+          .order('created_at', { ascending: false }).limit(1).then(check),
+        orderSheetFlags(wh, cfg),
+        sb.rpc('short_list', { p_warehouse_id: Number(wh), p_days: 14 }).then(check).catch(() => []),
+        sb.rpc('admin_order_open', { p_warehouse_id: Number(wh) }).then(check).catch(() => []),
+        sb.rpc('dup_candidates', { p_warehouse_id: Number(wh) }).then(check).catch(() => ({})),
+        sb.rpc('not_arrived', { p_warehouse_id: Number(wh) }).then(check).catch(() => null),   // also settles arrivals from purchases
+      ]);
+      if (seq !== loadSeq) return;
+      sheetSince = since;
+      notArrived = na;
+      adminLines = al; dupOf = dc;
+      flags = fl;
+      shortList = sl;
+      const shortOf = new Map(sl.filter((x) => x.status !== 'ordered').map((x) => [x.item_id, x]));
+      // levels saved before Sold 7d / 60d existed: work them out once more
+      const withLevels = sheet.filter((r) => r.grp !== 'Not sold');
+      if (!force && withLevels.length && withLevels.every((r) => r.qty_7 == null)) return load(true);
+      stockAt = up[0]?.created_at || null;
+      const stockFile = up[0]?.file_name || '';
+      rows = sheet.map((r) => {
+        const counted = r.closing === null ? (r.stock_flag === 'No conversion' ? null : 0) : Number(r.closing);
+        // supplied quantities received after the stock upload count as stock
+        const recv = Number(r.recv_after_stock || 0);
+        const closing = counted === null ? null : counted + recv;
+        const open = Number(r.open_qty || 0);
+        const bounced = Number(r.bounce_qty || 0) > 0;
+        const level = { can_order: r.can_order, min_stock: r.min_stock, max_stock: r.max_stock, grp: r.grp };
+        return {
+          ...r, counted, recv, closing, open, bounced,
+          // discontinued for this warehouse (Duplicate Items list): never suggested
+          suggested: closing === null || r.disc ? 0 : orderQty(level, closing, open, cfg),
+          shelfDays: closing === null ? null : daysOnShelf(closing, Number(r.per_day || 0)),
+          orderedToday: Number(r.today_qty || 0) > 0 && !bounced,
+          bns: flags.flags.get(r.item_id) || null,      // bought often, hardly selling
+          short: shortOf.get(r.item_id) || null,         // marked short in market / found again
+          blocked: flags.blocks.get(r.item_id) || null,  // blocked by Admin: can't be ordered
+        };
+      });
+      // Admin's order sheet: its qty replaces the app's; medicines not in the stock file are added
+      const byId = new Map(rows.map((r) => [r.item_id, r]));
+      for (const a of adminLines) {
+        let r = byId.get(a.item_id);
+        const sh = a.sheet || {}, n = (v) => (v === null || v === undefined ? null : Number(v));
+        if (!r) {
+          // not in the stock file: the app's own figures if it has them, else the figures from Admin's sheet
+          const strips = a.strips != null ? Number(a.strips) : n(sh.closing);
+          r = { item_id: a.item_id, name: a.name, pack_size: a.pack_size, grp: a.grp || 'Not sold', category: a.category, ailment: a.ailment,
+            brand: a.brand, manufacturer: a.manufacturer, chronic: a.chronic,
+            min_stock: a.min_stock ?? n(sh.min) ?? 0, max_stock: a.max_stock ?? n(sh.max) ?? 0,
+            per_day: a.per_day ?? (n(sh.s30) != null ? n(sh.s30) / 30 : null),
+            qty_7: a.qty_7 ?? n(sh.s7), qty_30: a.qty_30 ?? n(sh.s30), qty_60: a.qty_60, qty_90: a.qty_90, last_sold: a.last_sold,
+            counted: strips, recv: 0, closing: strips, open: 0, adminOnly: true, suggested: 0,
+            stockFromSheet: a.strips == null && sh.closing != null,
+            bns: flags.flags.get(a.item_id) || null, short: shortOf.get(a.item_id) || null, blocked: flags.blocks.get(a.item_id) || null };
+          rows.push(r); byId.set(a.item_id, r);
+        }
+        r.admin = a; r.appSuggested = r.suggested; r.suggested = Number(a.qty);
+        // uploaded after today's order (e.g. more for a scheme): don't treat it as already ordered
+        if (r.orderedToday && r.last_order_at && Date.parse(a.at) > Date.parse(r.last_order_at)) { r.orderedToday = false; unticked.delete(r.item_id); }
+      }
+      rows.forEach((r) => { r.dupWith = dupOf[r.item_id] || null; r.tag = tagOf(r); });
+      // blocked: always unticked. Buying-not-selling: unticked only if Admin chose "Warn and untick".
+      // Check Duplicate: unticked until someone checks it.
+      rows.forEach((r) => {
+        if (r.blocked) { unticked.add(r.item_id); userTicked.delete(r.item_id); }
+        else if (r.bns && flags.mode === 'untick' && !userTicked.has(r.item_id)) unticked.add(r.item_id);
+        else if (r.short?.status === 'short' && !userTicked.has(r.item_id)) unticked.add(r.item_id);
+        // Check Duplicate: unticked until checked — unless it is an Admin line the app flagged on its own
+        else if (r.tag === 'dup' && (!r.admin || r.admin.tag === 'dup') && !userTicked.has(r.item_id)) unticked.add(r.item_id);
+      });
+      // already ordered today: unticked unless someone ticked it on purpose
+      rows.forEach((r) => { if (r.orderedToday && !userTicked.has(r.item_id)) unticked.add(r.item_id); });
+
+      // freshness box
+      $('#fresh', el).innerHTML = st.run
+        ? `<span class="label">Min / Max from sales up to</span><span class="value">${fmtDate(st.run.sales_up_to)}</span>
+           <span class="hint">Sales Min / Max calculated ${fmtDateTime(st.run.computed_at)}</span>`
+        : `<span class="label">No sales uploaded yet for ${esc(warehouseName(wh))}</span>`;
+      const alerts = [];
+      if (!stockAt) alerts.push(`No stock uploaded for ${esc(warehouseName(wh))} yet. <a href="#/stock">Upload stock</a> — the full stock, or just the medicines that sold — and this screen tells you which of them to order.`);
+      else {
+        const old = new Date(stockAt).toDateString() !== new Date().toDateString();
+        alerts.push(`<span class="info">Checking <b>${fmtNum(rows.length)}</b> medicines from the stock upload of <b>${fmtDateTime(stockAt)}</b>${stockFile ? ` (${esc(stockFile)})` : ''}:
+          <b>${fmtNum(rows.filter((r) => r.suggested > 0).length)}</b> to order, <b>${fmtNum(rows.filter((r) => !(r.suggested > 0)).length)}</b> no order needed.
+          Medicines not in that file are not checked.</span>${old ? '<br><b>This upload is not from today.</b> Upload a fresh stock file to check the latest.' : ''}`);
+      }
+      const noConv = rows.filter((r) => r.closing === null && r.can_order).length;
+      if (noConv) alerts.push(`<b>${noConv}</b> medicine(s) have stock but no loose-to-strip conversion, so they are left out of the order. ${isRole('admin', 'manager') ? '<a href="#/items">Fix in Item master</a>' : 'Ask the Admin or Manager to fix them in Item master.'}`);
+      $('#alerts', el).innerHTML = alerts.map((a) => `<div class="note ${a.startsWith('<span class="info">') && !a.includes('not from today') ? '' : 'warn'}">${a}</div>`).join('');
+      draw();
+    }
+
+    // ------------------------------------------------------------------
+    const pick = {
+      order: () => rows.filter((r) => r.suggested > 0 || extra.has(r.item_id))
+        .sort((a, b) => (TAG_ORDER[a.tag] ?? 9) - (TAG_ORDER[b.tag] ?? 9) || (GROUP_ORDER[a.grp] ?? 9) - (GROUP_ORDER[b.grp] ?? 9) || (b.qty_30 || 0) - (a.qty_30 || 0)),
+      decide: () => rows.filter((r) => !r.disc && r.grp === 'New' && !r.can_order && /decide by hand/.test(r.why || ''))
+        .sort((a, b) => (a.days_since ?? 999) - (b.days_since ?? 999)),
+      over: () => rows.filter((r) => r.closing > 0 && r.shelfDays > (cfg.expiry_warning_days || 60))
+        .sort((a, b) => b.shelfDays - a.shelfDays),
+      notorder: () => rows.filter((r) => r.disc || (!r.can_order && !/decide by hand/.test(r.why || '')))
+        .sort((a, b) => (a.days_since ?? 9999) - (b.days_since ?? 9999)),
+      slow: () => rows.filter((r) => (r.grp || '').startsWith('Slow')).sort((a, b) => (b.qty_90 || 0) - (a.qty_90 || 0)),
+      short: () => shortList.filter((x) => x.status !== 'ordered'),
+      late: () => notArrived?.lines || [],
+      checked: () => rows.filter((r) => !(r.suggested > 0) && !extra.has(r.item_id))
+        .sort((a, b) => reasonOrder(a) - reasonOrder(b) || a.name.localeCompare(b.name)),
+    };
+
+    const grpCell = (r) => `${esc(r.grp)}${r.growing ? '<div><span class="pill done">Growing</span></div>' : ''}${r.chronic
+      ? `<div><span class="pill chronic" title="Marked Chronic in the item master">${r.grp === 'New' && Number(r.total_bills || 0) < 2 ? 'Chronic – stocked after 1st sale' : 'Chronic'}</span></div>` : ''}`;
+    const todayNote = (r) => r.bounced
+      ? `<div class="bounce-note">Bounced by ${esc(r.bounce_dist || 'distributor')}${r.bounce_at ? ` (${fmtDateTime(r.bounce_at)})` : ''} – ${fmtNum(r.bounce_qty, 2)} strips not supplied. Order from another distributor.</div>`
+      : r.orderedToday
+      ? `<div class="today-note">Ordered today ${fmtDateTime(r.last_order_at).split(', ')[1] || ''} – ${fmtNum(r.today_qty, 2)} strips${r.last_order_by ? ` (${esc(r.last_order_by)})` : ''}${r.last_order_distributor ? `, ${esc(r.last_order_distributor)}` : ''}${r.last_order_no ? ` · ${esc(r.last_order_no)}` : ''} · ${r.last_received ? 'received' : 'on order'}</div>` : '';
+    const flagNote = (r) => (r.blocked
+      ? `<div class="bounce-note">Blocked by Admin${r.blocked.reason ? `: ${esc(r.blocked.reason)}` : ''} — can't be ordered here</div>` : '')
+      + (r.bns ? `<div><span class="pill failed" title="See Purchases → Buying, not selling">${esc(bnsLabel(r.bns, flags.days))}</span></div>` : '')
+      + (r.admin ? `<div class="admin-note">${r.adminOnly || !r.appSuggested ? '<b>Added by Admin</b>' : `<b>Admin: ${fmtNum(r.admin.qty)}</b> (app: ${fmtNum(r.appSuggested)})`}${r.admin.sheet?.s15 != null ? ` · 15 days sale ${fmtNum(r.admin.sheet.s15)}` : ''}${r.admin.note ? ` — ${esc(r.admin.note)}` : ''}${isRole('admin') ? ' <button type="button" class="linkbtn inline arm">remove</button>' : ''}</div>` : '')
+      + (r.dupWith ? `<div class="short-note">Possible duplicate code: ${esc(r.dupWith.slice(0, 3).join(', '))}</div>` : '')
+      + (r.short?.status === 'found'
+        ? `<div class="found-note"><b>Available — order now.</b> Found by ${esc(r.short.found_by || '')}</div>`
+        : r.short ? `<div class="short-note">Marked short ${fmtDateTime(r.short.last_mark)} by ${esc(r.short.by || '')} (Pharmarack ✓ Retailer Shakti ✓)${r.short.days > 1 ? ` · <b>${r.short.days} days</b>` : ''}${r.short.note ? ` — ${esc(r.short.note)}` : ''}</div>` : '');
+    const stockCell = (r) => r.adminOnly && r.closing === null ? '<span class="muted">not in stock file</span>'
+      : r.stockFromSheet ? `${fmtNum(r.closing, 2)} <div class="small muted">from Admin sheet</div>` : r.closing === null ? '<span class="pill warn">No conversion</span>'
+      : r.recv > 0 ? `${fmtNum(r.closing, 2)}<div class="small muted" title="counted + received after the stock upload">${fmtNum(r.counted, 2)} + ${fmtNum(r.recv, 2)} recd</div>` : fmtNum(r.closing, 2);
+    const GROUP_KEYS = ['Fast', 'Average', 'New', 'Slow (Regular)', 'Slow (Irregular)', 'Rare'];
+    const grpKey = (g) => (GROUP_KEYS.includes(g) ? g : 'Other');
+
+    function draw() {
+      $$('#tabs .tab', el).forEach((b) => b.classList.toggle('on', b.dataset.t === tab));
+      for (const k of Object.keys(pick)) { const n = pick[k]().length; const c = $(`[data-c="${k}"]`, el); if (c) c.textContent = n ? `(${fmtNum(n)})` : ''; }
+      const view = $('#view', el);
+      if (tab === 'history') return drawHistory(view);
+      if (tab === 'sheetsum') return drawSheetSummary(view);
+      if (tab === 'bounce') return drawBounce(view);
+      if (tab === 'short') return drawShort(view);
+      if (tab === 'late') return drawLate(view);
+      if (tab === 'order') return drawOrder(view);
+      const list = pick[tab]();
+      const cols = {
+        checked: [['Medicine', (r) => hl(r.item_id, r.name) + todayNote(r) + flagNote(r)], ['Pack', (r) => esc(r.pack_size)], ['Reason', (r) => esc(reason(r))],
+          ['Group', grpCell], ['Stock', stockCell], ['On order', (r) => r.open ? fmtNum(r.open, 2) : ''],
+          ['Min', (r) => r.can_order ? fmtNum(r.min_stock) : ''], ['Max', (r) => r.can_order ? fmtNum(r.max_stock) : ''],
+          ['Sold 30d', (r) => fmtNum(r.qty_30, 2)], ['Last sold', (r) => fmtDate(r.last_sold)]],
+        decide: [['Medicine', (r) => hl(r.item_id, r.name) + flagNote(r)], ['Pack', (r) => esc(r.pack_size)], ['Days selling', (r) => fmtNum(r.days_selling)],
+          ['Bills (360d)', (r) => fmtNum(r.total_bills)], ['Customers 30d', (r) => fmtNum(r.cust_30)], ['Normal sale', (r) => fmtNum(r.normal_sale, 1)],
+          ['Sold 30d', (r) => fmtNum(r.qty_30, 2)], ['Stock', stockCell], ['Last sold', (r) => fmtDate(r.last_sold)], ['Days since', (r) => fmtNum(r.days_since)]],
+        over: [['Medicine', (r) => hl(r.item_id, r.name)], ['Pack', (r) => esc(r.pack_size)], ['Group', grpCell], ['Stock', stockCell],
+          ['Strips/day', (r) => fmtNum(r.per_day, 3)], ['Days on shelf', (r) => r.shelfDays === 999 ? 'Not selling' : fmtNum(r.shelfDays)],
+          ['Max', (r) => fmtNum(r.max_stock)], ['Sold 90d', (r) => fmtNum(r.qty_90, 2)], ['Last sold', (r) => fmtDate(r.last_sold)]],
+        notorder: [['Medicine', (r) => hl(r.item_id, r.name)], ['Pack', (r) => esc(r.pack_size)], ['Why', (r) => r.disc ? '<span class="pill failed">Discontinued</span> Duplicate Items list' : esc(r.why || 'Not sold in the last year')],
+          ['Stock', stockCell], ['Last sold', (r) => fmtDate(r.last_sold)], ['Days since', (r) => fmtNum(r.days_since)]],
+        slow: [['Medicine', (r) => hl(r.item_id, r.name)], ['Pack', (r) => esc(r.pack_size)], ['Group', grpCell], ['Weeks sold (of 13)', (r) => fmtNum(r.weeks_sold)],
+          ['Normal sale', (r) => fmtNum(r.normal_sale, 1)], ['Min', (r) => fmtNum(r.min_stock)], ['Max', (r) => fmtNum(r.max_stock)],
+          ['Stock', stockCell], ['Sold 90d', (r) => fmtNum(r.qty_90, 2)], ['Why', (r) => esc(r.why)]],
+      }[tab];
+      const addBtn = tab === 'decide' && canPlace;
+      view.innerHTML = `
+        <div class="row"><input type="search" id="q" placeholder="Search medicine…">
+          <button class="btn ghost small" id="dl">Download Excel</button></div>
+        ${tab === 'decide' ? '<p class="muted small">New medicines with only one sale so far. The numbers can\'t tell a chronic patient from a one-off; you can. Add the ones you want to stock to today\'s order.</p>' : ''}
+        ${tab === 'checked' ? '<p class="muted small">Every medicine from the stock upload that does not need ordering now, and why.</p>' : ''}
+        ${tab === 'over' ? `<p class="muted small">Stock on the shelf that will last more than ${cfg.expiry_warning_days || 60} days at the current selling rate.</p>` : ''}
+        <div class="scroll"><table class="tbl" id="t">
+          <tr>${cols.map(([h]) => `<th>${h}</th>`).join('')}${addBtn ? '<th></th>' : ''}</tr>
+        </table></div><p class="muted small" id="more"></p>`;
+      const paint = () => {
+        const q = $('#q', view).value.trim().toLowerCase();
+        const shown = list.filter((r) => !q || r.name.toLowerCase().includes(q));
+        $('#t', view).innerHTML = `<tr>${cols.map(([h]) => `<th>${h}</th>`).join('')}${addBtn ? '<th></th>' : ''}</tr>` +
+          shown.slice(0, SHOW).map((r) => `<tr data-id="${r.item_id}">${cols.map(([, f]) => `<td>${f(r)}</td>`).join('')}
+            ${addBtn ? `<td>${extra.has(r.item_id) ? '<span class="pill done">Added</span>' : '<button class="btn ghost small add">+ Add to order</button>'}</td>` : ''}</tr>`).join('');
+        $('#more', view).textContent = shown.length > SHOW ? `Showing ${SHOW} of ${fmtNum(shown.length)}. Search, or download for the full list.` : '';
+        $$('button.add', view).forEach((b) => (b.onclick = () => {
+          const r = rows.find((x) => x.item_id === Number(b.closest('tr').dataset.id));
+          extra.set(r.item_id, Math.max(Math.ceil(Number(r.normal_sale || 1)), 1));
+          toast(`${r.name} added to the Order Sheet`); paint();
+        }));
+      };
+      $('#q', view).oninput = paint;
+      $('#dl', view).onclick = () => downloadExcel(`${TABS.find((t) => t[0] === tab)[1]} - ${warehouseName(whSel.value)}.xlsx`,
+        { Sheet: list.map((r) => Object.fromEntries(cols.map(([h, f]) => [h, plain(f(r))]))) });
+      paint();
+    }
+
+    // ---------------- Order Sheet ----------------
+    function finalQty(r) {
+      if (qtyEdits.has(r.item_id)) return qtyEdits.get(r.item_id);
+      if (extra.has(r.item_id) && !r.suggested) return extra.get(r.item_id);
+      return r.suggested;
+    }
+
+    async function drawOrder(view) {
+      const all0 = pick.order();
+      const all1 = all0.filter(attrOk);
+      const tagCounts = {}, srcCounts = { app: 0, admin: 0 };
+      all1.forEach((r) => { tagCounts[r.tag] = (tagCounts[r.tag] || 0) + 1; srcCounts[r.admin ? 'admin' : 'app']++; });
+      const all = all1.filter((r) => (!tagFilter || r.tag === tagFilter) && (!srcFilter || (srcFilter === 'admin') === !!r.admin));
+      // default distributor = Admin's suggestion, else the one last used, but never the one that just bounced it
+      const distOf = (r) => distChoice.has(r.item_id) ? distChoice.get(r.item_id)
+        : r.admin?.distributor_id ? r.admin.distributor_id
+        : (r.bounced && r.usual_distributor_id === r.bounce_dist_id ? '' : (r.usual_distributor_id ?? ''));
+      const inGrp = all.filter((r) => !grpFilter.size || grpFilter.has(grpKey(r.grp)));
+      const distCounts = new Map();
+      inGrp.forEach((r) => { const d = String(distOf(r) || 'none'); distCounts.set(d, (distCounts.get(d) || 0) + 1); });
+      if (distFilter && !distCounts.has(distFilter)) distFilter = '';
+      const list = inGrp.filter((r) => !distFilter || String(distOf(r) || 'none') === distFilter);
+      const optsFor = (k) => [...new Set(all0.map((r) => r[k] || '(not set)'))].sort((a, b) => a.localeCompare(b));
+      const grpCounts = {};
+      all.forEach((r) => { const k = grpKey(r.grp); grpCounts[k] = (grpCounts[k] || 0) + 1; });
+      const leftOut = rows.filter((r) => r.orderedToday && r.suggested === 0 && !extra.has(r.item_id));
+      [dists, distTat] = await Promise.all([
+        sb.from('distributors').select('id, name').eq('active', true).order('name').then(check),
+        sb.rpc('distributor_tat', { p_warehouse_id: Number(whSel.value) }).then(check).catch(() => ({})),   // usual delivery time
+      ]);
+      const distOpts = (sel) => `<option value="">Choose…</option>${dists.map((d) => `<option value="${d.id}" ${String(d.id) === String(sel ?? '') ? 'selected' : ''}>${esc(d.name)}${distTat[d.id] ? ` · avg ${fmtH(distTat[d.id].hours)}` : ''}</option>`).join('')}${canPlace ? '<option value="new">+ Add distributor…</option>' : ''}`;
+      const dn = (id) => dists.find((d) => String(d.id) === String(id))?.name || 'Unknown distributor';
+      view.innerHTML = `
+        <div class="chips tags" id="tagf">
+          <button class="chip ${tagFilter ? '' : 'on'}" data-tag="">All <span>${fmtNum(all1.length)}</span></button>
+          ${Object.keys(TAG_LABEL).map((k) => `<button class="chip tag-${k} ${tagFilter === k ? 'on' : ''}" data-tag="${k}">${TAG_LABEL[k]} <span>${fmtNum(tagCounts[k] || 0)}</span></button>`).join('')}
+          <span class="sep"></span>
+          <button class="chip ${srcFilter === 'app' ? 'on' : ''}" data-src="app">From app <span>${fmtNum(srcCounts.app)}</span></button>
+          <button class="chip ${srcFilter === 'admin' ? 'on' : ''}" data-src="admin">From Admin <span>${fmtNum(srcCounts.admin)}</span></button>
+          ${isRole('admin') ? `<button class="btn ghost small" id="aoUp">Upload order sheet</button>${adminLines.length ? '<button class="btn ghost small" id="aoClr">Remove all Admin lines</button>' : ''}` : ''}
+        </div>
+        <div class="chips" id="grps">
+          <button class="chip ${grpFilter.size ? '' : 'on'}" data-g="">All <span>${fmtNum(all.length)}</span></button>
+          ${[...GROUP_KEYS, 'Other'].filter((g) => grpCounts[g]).map((g) => `<button class="chip ${grpFilter.has(g) ? 'on' : ''}" data-g="${esc(g)}">${esc(g)} <span>${fmtNum(grpCounts[g])}</span></button>`).join('')}
+        </div>
+        <div class="filters" id="attrs">
+          ${Object.keys(attr).map((k) => `<select data-k="${k}" class="${attr[k] ? 'set' : ''}"><option value="">All ${ATTR_LABEL[k].toLowerCase()}s</option>
+            ${optsFor(k).map((v) => `<option ${attr[k] === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`).join('')}
+          <select id="distF" class="${distFilter ? 'set' : ''}" title="Show only the medicines set to this distributor (Admin's suggestion or the one chosen on the line)">
+            <option value="">All distributors (${fmtNum(inGrp.length)})</option>
+            ${[...distCounts.entries()].filter(([d]) => d !== 'none').sort((a, b) => b[1] - a[1] || dn(a[0]).localeCompare(dn(b[0])))
+              .map(([d, n]) => `<option value="${d}" ${distFilter === d ? 'selected' : ''}>${esc(dn(d))} (${fmtNum(n)})</option>`).join('')}
+            ${distCounts.get('none') ? `<option value="none" ${distFilter === 'none' ? 'selected' : ''}>No distributor yet (${fmtNum(distCounts.get('none'))})</option>` : ''}
+          </select>
+          ${Object.values(attr).some(Boolean) || distFilter ? '<button class="btn ghost small" id="clrA">Clear filters</button>' : ''}
+        </div>
+        <div class="row">
+          <input type="search" id="q" placeholder="Search in this list…">
+          <div class="add-box"><input type="search" id="addq" placeholder="+ Add another medicine…" autocomplete="off"><div id="addres" class="add-res"></div></div>
+          <label class="switch"><input type="checkbox" id="moreCols" ${more ? 'checked' : ''}> Show more columns</label>
+          ${canPlace ? `<span class="setall">Distributor for all ticked: <select id="distAll">${distOpts('')}</select></span>` : ''}
+        </div>
+        ${leftOut.length ? `<details class="note"><summary><b>${leftOut.length}</b> medicine(s) were ordered earlier today and are already covered — not suggested again</summary>
+          <table class="tbl compact">${leftOut.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.pack_size)}</td><td>${todayNote(r)}</td></tr>`).join('')}</table></details>` : ''}
+        <div class="scroll"><table class="tbl order" id="t"></table></div>
+        <p class="muted small" id="more"></p>
+        <div class="order-bar">
+          <div id="sum"></div>
+          ${canPlace ? `<input id="note" placeholder="Note (optional)">
+          <button class="btn primary" id="place">Place order</button>` : '<span class="muted small">Only Admin or Purchase Team can place orders.</span>'}
+          <button class="btn ghost" id="dl">Download Excel</button>
+        </div>`;
+
+      const paint = () => {
+        const q = $('#q', view).value.trim().toLowerCase();
+        const shown = list.filter((r) => !q || r.name.toLowerCase().includes(q));
+        const M = more;   // extra columns switched on?
+        $('#t', view).innerHTML = `<tr><th><input type="checkbox" id="all" ${list.some((r) => !unticked.has(r.item_id)) ? 'checked' : ''} title="Tick / untick all"></th>
+          <th>Medicine</th><th>Group</th>
+          ${M ? '<th>Category</th><th>Manufacturer</th><th>Trend</th><th class="num">Per day</th><th class="num">Normal sale</th><th class="num">Weeks /13</th>' : ''}
+          <th class="num">Min</th><th class="num">Max</th><th class="num">Stock</th><th class="num">On order</th><th class="num">Order Qty</th>
+          ${canPlace ? '<th>Distributor</th>' : ''}
+          ${M ? '<th class="num">Shelf days</th>' : ''}
+          <th class="num">Sold 7d</th><th class="num">Sold 30d</th><th class="num">Sold 60d</th>${M ? '<th class="num">Sold 90d</th>' : ''}<th>Last sold</th></tr>` +
+          shown.slice(0, SHOW).map((r) => `<tr data-id="${r.item_id}" class="${r.orderedToday ? 'ordered' : ''} ${unticked.has(r.item_id) ? 'off' : ''}">
+            <td><input type="checkbox" class="tick" ${unticked.has(r.item_id) ? '' : 'checked'} ${r.blocked ? 'disabled title="Blocked by Admin"' : ''}></td>
+            <td class="med ${r.bounced ? 'bounced' : ''}"><b>${hl(r.item_id, r.name)}</b> <span class="muted">${esc(r.pack_size)}</span>${extra.has(r.item_id) && !r.suggested ? ' <span class="pill">added</span>' : ''}
+              ${r.warning ? ` <span class="pill warn">${esc(r.warning)}</span>` : ''}${todayNote(r)}${flagNote(r)}${r.short?.status !== 'short' ? '<button type="button" class="linkbtn mshort">Short in market?</button>' : ''}
+              ${r.odd_note && /check/i.test(r.odd_note) ? `<div class="small muted">${esc(r.odd_note)}</div>` : ''}</td>
+            <td class="nowrap"><span class="pill tag-${r.tag}">${TAG_LABEL[r.tag]}</span><div>${grpCell(r)}</div></td>
+            ${M ? `<td class="small">${esc(r.category || '')}</td><td class="small">${esc(r.manufacturer || '')}</td><td class="small">${esc(r.speed || '')}</td><td class="num">${fmtNum(r.per_day, 2)}</td><td class="num">${fmtNum(r.normal_sale, 1)}</td><td class="num">${fmtNum(r.weeks_sold)}</td>` : ''}
+            <td class="num">${fmtNum(r.min_stock)}</td><td class="num">${fmtNum(r.max_stock)}</td><td class="num">${stockCell(r)}</td>
+            <td class="num">${r.open ? fmtNum(r.open, 2) : ''}</td>
+            <td class="num"><input type="number" class="qty" min="0" step="1" value="${finalQty(r)}"></td>
+            ${canPlace ? `<td><select class="dist ${distOf(r) ? '' : 'empty'}">${distOpts(distOf(r))}</select>${r.admin?.distributor_id ? (String(distOf(r)) === String(r.admin.distributor_id)
+              ? '<div class="small muted">Admin suggested</div>' : `<div class="small warn-text">changed · Admin suggested ${esc(distName0(r.admin.distributor_id))}</div>`) : ''}</td>` : ''}
+            ${M ? `<td class="num">${r.shelfDays === null || r.shelfDays === 999 ? '—' : fmtNum(r.shelfDays)}</td>` : ''}
+            <td class="num">${fmtNum(r.qty_7, 2)}</td><td class="num">${fmtNum(r.qty_30, 2)}</td><td class="num">${fmtNum(r.qty_60, 2)}</td>
+            ${M ? `<td class="num">${fmtNum(r.qty_90, 2)}</td>` : ''}<td class="nowrap">${fmtDate(r.last_sold)}</td></tr>`).join('');
+        $('#more', view).textContent = shown.length > SHOW ? `Showing ${SHOW} of ${fmtNum(shown.length)} — use search to find the rest; all ticked lines are included when you place the order.` : '';
+        $$('input.qty', view).forEach((inp) => (inp.onchange = () => { qtyEdits.set(Number(inp.closest('tr').dataset.id), Math.max(Number(inp.value) || 0, 0)); summary(); }));
+        $$('button.mshort', view).forEach((b) => (b.onclick = () => markShort(rows.find((x) => x.item_id === Number(b.closest('tr').dataset.id)))));
+        $$('button.arm', view).forEach((b) => (b.onclick = async () => {
+          const r = rows.find((x) => x.item_id === Number(b.closest('tr').dataset.id));
+          try { await sb.rpc('remove_admin_lines', { p_warehouse_id: Number(whSel.value), p_ids: [r.admin.id] }).then(check); toast('Admin line removed'); load(); }
+          catch (e) { toast(e.message, 'error'); }
+        }));
+        $$('input.tick', view).forEach((cb) => (cb.onchange = () => {
+          const id = Number(cb.closest('tr').dataset.id);
+          if (cb.checked) { unticked.delete(id); userTicked.add(id); } else { unticked.add(id); userTicked.delete(id); }
+          cb.closest('tr').classList.toggle('off', !cb.checked); summary();
+        }));
+        $$('select.dist', view).forEach((sel) => (sel.onchange = async () => {
+          const id = Number(sel.closest('tr').dataset.id);
+          if (sel.value === 'new') {
+            const d = await addDistributor();
+            if (!d) { sel.value = distOf(rows.find((r) => r.item_id === id)) || ''; return; }
+            distChoice.set(id, d.id); paint(); summary(); return;
+          }
+          distChoice.set(id, sel.value ? Number(sel.value) : '');
+          sel.classList.toggle('empty', !sel.value); summary();
+          const r = rows.find((x) => x.item_id === id), note = sel.parentElement.querySelector('div');
+          if (r?.admin?.distributor_id && note) {
+            const same = String(sel.value) === String(r.admin.distributor_id);
+            note.className = same ? 'small muted' : 'small warn-text';
+            note.textContent = same ? 'Admin suggested' : `changed · Admin suggested ${distName0(r.admin.distributor_id)}`;
+          }
+        }));
+        $('#all', view).onchange = (e) => {
+          // "tick all" leaves out medicines already ordered today; tick those one by one
+          list.forEach((r) => { if (!e.target.checked || r.blocked) unticked.add(r.item_id); else if ((!r.orderedToday && !(r.bns && flags.mode === 'untick')) || userTicked.has(r.item_id)) unticked.delete(r.item_id); });
+          paint(); summary();
+        };
+      };
+      const chosen = () => list.filter((r) => !r.blocked && !unticked.has(r.item_id) && finalQty(r) > 0);
+      const byDistributor = () => {
+        const groups = new Map();
+        for (const r of chosen()) {
+          const d = distOf(r) || '';
+          if (!groups.has(d)) groups.set(d, []);
+          groups.get(d).push(r);
+        }
+        return groups;
+      };
+      const summary = () => {
+        const c = chosen();
+        const g = byDistributor();
+        const missing = (g.get('') || []).length;
+        const pb = $('#place', view);
+        if (pb) pb.textContent = distFilter && distFilter !== 'none' ? `Place order — ${dn(distFilter)} (${fmtNum(c.length)} medicine${c.length === 1 ? '' : 's'})` : 'Place order';
+        $('#sum', view).innerHTML = `${distFilter ? `<span class="pill">${distFilter === 'none' ? 'No distributor yet' : esc(dn(distFilter))} only</span> ` : ''}<b>${fmtNum(c.length)}</b> medicines · <b>${fmtNum(c.reduce((a, r) => a + finalQty(r), 0))}</b> strips
+          ${canPlace ? `· <b>${[...g.keys()].filter(Boolean).length}</b> distributor(s)${missing ? ` · <span class="warn-text">${missing} without distributor</span>` : ''}` : ''}`;
+      };
+      $('#q', view).oninput = paint;
+      $$('#attrs select', view).forEach((sel) => (sel.onchange = () => { attr[sel.dataset.k] = sel.value; drawOrder(view); }));
+      if ($('#clrA', view)) $('#clrA', view).onclick = () => { Object.keys(attr).forEach((k) => (attr[k] = '')); distFilter = ''; drawOrder(view); };
+      $('#distF', view).onchange = (e) => { distFilter = e.target.value; drawOrder(view); };
+      $$('#tagf .chip[data-tag]', view).forEach((b) => (b.onclick = () => { tagFilter = b.dataset.tag; drawOrder(view); }));
+      $$('#tagf .chip[data-src]', view).forEach((b) => (b.onclick = () => { srcFilter = srcFilter === b.dataset.src ? '' : b.dataset.src; drawOrder(view); }));
+      if ($('#aoUp', view)) $('#aoUp', view).onclick = () => uploadAdminSheet();
+      if ($('#aoClr', view)) $('#aoClr', view).onclick = async () => {
+        if (!(await confirmBox({ title: 'Remove all Admin lines?', html: `<p>${adminLines.length} line(s) from your order sheets for ${esc(warehouseName(whSel.value))} will be removed. The app's own suggestions stay.</p>`, ok: 'Remove', danger: true }))) return;
+        try { await sb.rpc('remove_admin_lines', { p_warehouse_id: Number(whSel.value), p_ids: null }).then(check); toast('Removed'); load(); }
+        catch (e) { toast(e.message, 'error'); }
+      };
+      $$('#grps .chip', view).forEach((b) => (b.onclick = () => {
+        const g = b.dataset.g;
+        if (!g) grpFilter.clear(); else grpFilter.has(g) ? grpFilter.delete(g) : grpFilter.add(g);
+        drawOrder(view);
+      }));
+      $('#moreCols', view).onchange = (e) => {
+        more = e.target.checked;
+        try { localStorage.setItem('orderMoreCols', more ? '1' : ''); } catch { /* ignore */ }
+        paint();
+      };
+
+      async function addDistributor() {
+        const name = await promptBox({ title: 'Add distributor', label: 'Distributor name', ok: 'Add' });
+        if (!name?.trim()) return null;
+        try {
+          const [d] = await sb.from('distributors').insert({ name: name.trim() }).select().then(check);
+          dists.push(d); dists.sort((a, b) => a.name.localeCompare(b.name));
+          return d;
+        } catch (e) { toast(/duplicate/.test(e.message) ? 'That distributor already exists' : e.message, 'error'); return null; }
+      }
+
+      if (canPlace) {
+        $('#distAll', view).onchange = async (e) => {
+          let v = e.target.value;
+          if (v === 'new') { const d = await addDistributor(); if (!d) { e.target.value = ''; return; } v = String(d.id); }
+          if (!v) return;
+          const c = chosen();
+          c.forEach((r) => distChoice.set(r.item_id, Number(v)));
+          toast(`${dists.find((d) => String(d.id) === v)?.name} set for ${c.length} ticked medicine(s)`);
+          drawOrder(view);
+        };
+      }
+
+      // add a medicine by hand
+      let t;
+      $('#addq', view).oninput = (e) => {
+        clearTimeout(t);
+        const q = e.target.value.trim();
+        if (q.length < 2) { $('#addres', view).innerHTML = ''; return; }
+        t = setTimeout(async () => {
+          const found = await sb.from('items').select('id, name, pack_size').ilike('name', `%${q}%`).eq('status', 'active').order('name').limit(15).then(check);
+          $('#addres', view).innerHTML = found.map((f) => `<button data-id="${f.id}">${esc(f.name)} <span class="muted">${esc(f.pack_size)}</span></button>`).join('') || '<div class="muted small">No match</div>';
+          $$('#addres button', view).forEach((b) => (b.onclick = () => {
+            const id = Number(b.dataset.id), f = found.find((x) => x.id === id);
+            if (flags.blocks.has(id)) { toast(`${f.name} is blocked by Admin for this warehouse`, 'error'); return; }
+            if (!rows.find((r) => r.item_id === id)) rows.push({ item_id: id, name: f.name, pack_size: f.pack_size, grp: 'Not sold', suggested: 0, closing: 0, open: 0 });
+            extra.set(id, 1); unticked.delete(id);
+            $('#addq', view).value = ''; $('#addres', view).innerHTML = '';
+            drawOrder(view); toast(`${f.name} added`);
+          }));
+        }, 300);
+      };
+
+      const distName = (id) => dists.find((d) => String(d.id) === String(id))?.name || 'No distributor';
+      const sheetFor = (when, dname, lines, no = '') => [[`${no ? `PO No. ${no}` : 'Order'} — ${warehouseName(whSel.value)} — ${when} — ${dname}`], [],
+        ['Medicine Name', 'Pack Size', 'Qty (strips)'], ...lines.map((r) => [r.name, r.pack_size, finalQty(r)])];
+
+      // Download without placing: one sheet per distributor
+      $('#dl', view).onclick = () => {
+        if (!chosen().length) return toast('Nothing ticked to order', 'error');
+        const when = fmtDateTime(new Date());
+        const sheets = {};
+        for (const [d, lines] of byDistributor()) sheets[distName(d).slice(0, 31)] = sheetFor(when, distName(d), lines);
+        downloadExcel(`Order ${warehouseName(whSel.value)} ${when.replace(/[,:]/g, '')}.xlsx`, sheets);
+      };
+
+      if (canPlace) {
+        $('#place', view).onclick = async () => {
+          const c = chosen();
+          if (!c.length) return toast('Nothing ticked to order', 'error');
+          const groups = byDistributor();
+          if (groups.has('')) return toast(`Choose a distributor for ${groups.get('').length} medicine(s) — they are marked in orange`, 'error');
+          const again = c.filter((r) => r.orderedToday);
+          // expected delivery per distributor: their usual time, or the overall average, or 24 h
+          const known = Object.values(distTat).map((x) => Number(x.hours));
+          const fallback = known.length ? known.reduce((a, b) => a + b, 0) / known.length : Number(cfg.tat_target_hours || 24);
+          const expected = new Map([...groups.keys()].map((d) => [String(d), localInput(Date.now() + (Number(distTat[d]?.hours) || fallback) * 3600000)]));
+          const onExp = (e) => {
+            if (e.target.matches?.('input.exp-at')) expected.set(e.target.dataset.d, e.target.value);
+            if (e.target.matches?.('select.meth, input.meth-note')) {
+              const d = e.target.dataset.d, cur = methodChoice.get(d) || {};
+              if (e.target.matches('select.meth')) {
+                cur.m = e.target.value;
+                const n = e.target.parentElement.querySelector('.meth-note'); if (n) n.style.display = cur.m === 'other' ? '' : 'none';
+              } else cur.note = e.target.value;
+              methodChoice.set(d, cur);
+            }
+          };
+          document.addEventListener('input', onExp); document.addEventListener('change', onExp);
+          const ok = await confirmBox({
+            title: 'Place these orders?', wide: true,
+            html: `<p><b>${fmtNum(c.length)}</b> medicines for <b>${esc(warehouseName(whSel.value))}</b>, split into <b>${groups.size}</b> order(s):</p>
+                   <table class="tbl compact"><tr><th>Distributor</th><th class="num">Medicines</th><th class="num">Strips</th><th>Expected by</th><th>How placed</th></tr>
+                   ${[...groups].map(([d, lines]) => `<tr><td>${esc(distName(d))}${distTat[d] ? `<div class="small muted">usually ${fmtH(distTat[d].hours)}</div>` : ''}</td><td class="num">${lines.length}</td>
+                   <td class="num">${fmtNum(lines.reduce((a, r) => a + finalQty(r), 0))}</td>
+                   <td><input type="datetime-local" class="exp-at" data-d="${d}" value="${expected.get(String(d))}"></td>
+                   <td><select class="meth" data-d="${d}"><option value="">Choose…</option>${METHODS.map(([v, l]) => `<option value="${v}" ${methodChoice.get(String(d))?.m === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+                     <input class="meth-note small" data-d="${d}" placeholder="Other: how?" value="${esc(methodChoice.get(String(d))?.note || '')}" style="display:${methodChoice.get(String(d))?.m === 'other' ? '' : 'none'};margin-top:4px"></td></tr>`).join('')}</table>
+                   <p class="muted small">Change "Expected by" if the distributor tells you a different time. Choose how each order is placed.</p>
+                   ${again.length ? `<div class="note warn"><b>${again.length}</b> of these were already ordered today:
+                     ${again.slice(0, 8).map((r) => esc(r.name)).join(', ')}${again.length > 8 ? '…' : ''}. Order them again?</div>` : ''}
+                   <p class="muted small">Saved with your name and the time, so a later order today won't suggest the same medicines again.</p>`,
+            ok: 'Place orders',
+          });
+          document.removeEventListener('input', onExp); document.removeEventListener('change', onExp);
+          if (!ok) return;
+          const missing = [...groups.keys()].filter((d) => !methodChoice.get(String(d))?.m);
+          if (missing.length) return toast(`Choose how the order was placed for ${missing.map((d) => distName(d)).join(', ')}`, 'error');
+          if ([...groups.keys()].some((d) => methodChoice.get(String(d)).m === 'other' && !(methodChoice.get(String(d)).note || '').trim())) return toast('For "Other", write how the order was placed', 'error');
+          $('#place', view).disabled = true;
+          try {
+            const send = (lines, force) => sb.rpc('place_orders', {
+              p_warehouse_id: Number(whSel.value), p_note: $('#note', view).value,
+              p_lines: lines.map((r) => ({ item_id: r.item_id, qty: finalQty(r), suggested: r.suggested || null, distributor_id: Number(distOf(r)), sugg_dist: r.admin?.distributor_id || null })),
+              p_methods: Object.fromEntries([...groups.keys()].map((d) => [String(d), { m: methodChoice.get(String(d)).m, note: methodChoice.get(String(d)).note || '' }])),
+              p_expected: Object.fromEntries([...expected].filter(([, v]) => v).map(([d, v]) => [d, new Date(v).toISOString()])),
+              ...(sheetSince ? { p_since: sheetSince, p_force: force } : {}),
+            }).then(check);
+            let res = await send(c, false);
+            // someone else ordered some of these after this sheet was opened: ask first, nothing placed yet
+            if (res && !Array.isArray(res) && res.already) {
+              const al = res.already, ids = new Set(al.map((x) => x.item_id));
+              let choice = 'drop';
+              const onDup = (e) => { if (e.target.name === 'dupc') choice = e.target.value; };
+              document.addEventListener('change', onDup);
+              const ok2 = await confirmBox({ title: 'Already ordered by someone else', wide: true, ok: 'Continue', cancel: 'Go back',
+                html: `<p><b>${ids.size}</b> of these medicines were ordered for <b>${esc(warehouseName(whSel.value))}</b> after you opened this Order Sheet:</p>
+                  <div class="modal-scroll"><table class="tbl compact"><tr><th>Medicine</th><th>Ordered by</th><th>When</th><th>To</th><th class="num">Qty</th><th>PO No.</th></tr>
+                  ${al.map((x) => `<tr><td>${esc(x.name)} <span class="muted small">${esc(x.pack || '')}</span></td><td>${esc(x.by || '')}</td><td>${fmtDateTime(x.at)}</td>
+                    <td>${esc(x.distributor || '')}</td><td class="num">${fmtNum(x.qty)}</td><td>${esc(x.order_no || '')}</td></tr>`).join('')}</table></div>
+                  <label class="check" style="margin-top:10px"><input type="radio" name="dupc" value="drop" checked> <b>Remove them and place the rest</b> (${fmtNum(c.length - c.filter((r) => ids.has(r.item_id)).length)} medicines)</label>
+                  <label class="check"><input type="radio" name="dupc" value="force"> Order them again anyway (e.g. the first order bounced, or a scheme)</label>` });
+              document.removeEventListener('change', onDup);
+              if (!ok2) { $('#place', view).disabled = false; ids.forEach((id) => { unticked.add(id); userTicked.delete(id); }); load(); return; }
+              if (choice === 'force') res = await send(c, true);
+              else {
+                const rest = c.filter((r) => !ids.has(r.item_id));
+                ids.forEach((id) => { unticked.add(id); userTicked.delete(id); });
+                if (!rest.length) { toast('Nothing left to place — all of them were already ordered'); $('#place', view).disabled = false; load(); return; }
+                groups.clear();
+                for (const r of rest) { const d = distOf(r) || ''; if (!groups.has(d)) groups.set(d, []); groups.get(d).push(r); }
+                c.splice(0, c.length, ...rest);
+                res = await send(rest, true);
+              }
+            }
+            const when = fmtDateTime(new Date());
+            const noOf = Object.fromEntries(res.map((x) => [String(x.distributor_id), x.order_no]));
+            const placed = [...groups].map(([d, lines]) => ({ d, lines, no: noOf[String(d)] || '', sheet: sheetFor(when, distName(d), lines, noOf[String(d)]) }));
+            extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); methodChoice.clear();
+            showPlaced(placed, when, res.length);
+            load();
+          } catch (e) { toast(e.message, 'error'); $('#place', view).disabled = false; }
+        };
+      }
+      paint(); summary();
+    }
+
+    // after placing: one Excel per distributor, downloaded by button
+    function showPlaced(placed, when, n) {
+      const wrap = document.createElement('div');
+      wrap.className = 'modal-wrap';
+      wrap.innerHTML = `<div class="modal"><h3>${n} order(s) placed</h3>
+        <p class="muted small">Download each distributor's Excel and send it to them.</p>
+        <table class="tbl compact">${placed.map((p, i) => `<tr><td><b>${esc(p.no)}</b></td><td>${esc(distName0(p.d))}</td><td class="num">${p.lines.length} medicines</td>
+          <td><button class="btn primary small" data-i="${i}">Download Excel</button></td></tr>`).join('')}</table>
+        <div class="modal-actions"><button class="btn ghost" data-a="close">Done</button></div></div>`;
+      document.body.appendChild(wrap);
+      wrap.addEventListener('click', (e) => {
+        const i = e.target.closest('[data-i]')?.dataset.i;
+        if (i !== undefined) {
+          const p = placed[Number(i)];
+          downloadExcel(fileName(p.no, distName0(p.d)), { Order: p.sheet });
+          e.target.textContent = 'Downloaded ✓';
+        }
+        if (e.target.closest('[data-a="close"]')) wrap.remove();
+      });
+    }
+    const distName0 = (id) => dists.find((d) => String(d.id) === String(id))?.name || 'No distributor';
+
+    // Urgent / Regular / Rare / Check Duplicate (Admin's tag in the uploaded sheet wins)
+    function tagOf(r) {
+      if (r.admin?.tag) return r.admin.tag;
+      if (r.dupWith || r.bns || r.disc) return 'dup';
+      if (r.bounced || r.short?.status === 'found') return 'urgent';
+      const perDay = Number(r.per_day || 0);
+      if (['Fast', 'Average'].includes(r.grp) && r.closing != null
+          && (r.closing <= 0 || (perDay > 0 && r.closing / perDay < Number(cfg.urgent_days || 2)))) return 'urgent';
+      if (r.adminOnly) return 'regular';
+      if (!r.grp || ['Rare', 'Slow (Irregular)', 'New', 'Not sold'].includes(r.grp)) return 'rare';
+      return 'regular';
+    }
+
+    // Admin's own order sheet: first-time medicines, more qty for a scheme …
+    function uploadAdminSheet() {
+      const wrap = document.createElement('div');
+      wrap.className = 'modal-wrap';
+      wrap.innerHTML = `<div class="modal wide"><h3>Upload order sheet — ${esc(warehouseName(whSel.value))}</h3>
+        <p class="muted small">Columns: <b>Medicine Name, Pack Size, Closing Stock (Strip), Min, Max, Qty to Order, 7 Days Sale, 15 Days Sale, 30 Days Sale, Tag</b>.
+          Only Medicine Name, Pack Size and Qty to Order are required. Tag = Urgent / Regular / Rare / Check Duplicate (the app decides if blank).
+          Optional extra columns: Distributor Suggested (pre-selected for the team), Note (shown to the team).<br>
+          Lines with Qty to Order 0 or blank are skipped. Your qty replaces the app's; new medicines are added. Your stock, Min / Max and sales
+          are shown where the app has none of its own. Lines stay on the Order Sheet until they are ordered, or you remove them.</p>
+        <p class="small"><a href="#" id="aoSample">Download sample format</a></p>
+        <label class="drop"><input type="file" id="aoFile" accept=".xlsx,.xls,.csv" hidden><b>Choose the Excel file</b></label>
+        <div id="aoWork"></div>
+        <div class="modal-actions"><button type="button" class="btn ghost" data-a="no">Close</button></div></div>`;
+      document.body.appendChild(wrap);
+      $('[data-a="no"]', wrap).onclick = () => wrap.remove();
+      $('#aoSample', wrap).onclick = (e) => { e.preventDefault(); downloadExcel('Admin_order_sheet_sample.xlsx', { Order: [
+        ['Medicine Name', 'Pack Size', 'Closing Stock (Strip)', 'Min', 'Max', 'Qty to Order', '7 Days Sale', '15 Days Sale', '30 Days Sale', 'Tag', 'Distributor Suggested', 'Note'],
+        ['Naxdom 500 Tablet', '10 Tablet', 0, 4, 8, 8, 2, 4, 7, 'Urgent'],
+        ['Dolo 650 Tablet', '15 Tablet', 40, 60, 90, 50, 25, 48, 95, 'Regular'],
+        ['Liv 52 DS Tablet', '60 Tablet', 1, 1, 2, 1, 0, 1, 1, 'Rare'],
+        ['Telma 40mg Tab', '15 Tab', 3, 5, 8, 5, 2, 3, 6, 'Check Duplicate'],
+        ['Pan 40 Tablet', '15 Tablet', 30, 20, 30, 0, 10, 18, 35, '']] }); };
+      $('#aoFile', wrap).onchange = async (e) => {
+        const file = e.target.files[0]; if (!file) return;
+        const work = $('#aoWork', wrap);
+        work.innerHTML = '<div class="progress-line">Reading…</div>';
+        let parsed;
+        try { parsed = await readExcel(file, 'adminorder'); }
+        catch (err) { work.innerHTML = `<div class="note error">${esc(err.message)}</div>`; return; }
+        const tags = {}; parsed.rows.forEach((x) => { const k = x.t || '(app decides)'; tags[k] = (tags[k] || 0) + 1; });
+        work.innerHTML = `<div class="kv"><div><span>Sheet</span><b>${esc(parsed.sheet)}</b></div><div><span>Medicines</span><b>${fmtNum(parsed.rows.length)}</b></div>
+            <div><span>Strips</span><b>${fmtNum(parsed.rows.reduce((t, x) => t + x.q, 0))}</b></div></div>
+          <p class="small">Other columns found: <b>${parsed.found.length ? parsed.found.map((f) => ({ tag: 'Tag', dist: 'Distributor Suggested', note: 'Note', closing: 'Closing Stock', min: 'Min', max: 'Max', s7: '7 Days Sale', s15: '15 Days Sale', s30: '30 Days Sale' })[f]).join(', ') : 'none'}</b>
+            · Tags: ${Object.entries(tags).map(([k, n]) => `${esc(k)} ${n}`).join(', ')}</p>
+          ${parsed.skipped ? `<p class="small muted">${fmtNum(parsed.skipped)} line(s) with Qty to Order 0 or blank skipped.</p>` : ''}
+          <div class="row"><button class="btn primary" id="aoGo" ${parsed.rows.length ? '' : 'disabled'}>Add to ${esc(warehouseName(whSel.value))} Order Sheet</button></div>`;
+        $('#aoGo', wrap).onclick = async () => {
+          $('#aoGo', wrap).disabled = true;
+          try {
+            const r = await sb.rpc('import_admin_order', { p_warehouse_id: Number(whSel.value), p_file: file.name, p_rows: parsed.rows }).then(check);
+            wrap.remove();
+            toast(`${r.lines} medicine(s) added to the Order Sheet${r.replaced ? ` (${r.replaced} replaced an earlier Admin line)` : ''}${r.new_items ? ` · ${r.new_items} new to the item master` : ''}`);
+            srcFilter = ''; tagFilter = ''; distFilter = '';
+            load();
+          } catch (err) { toast(err.message, 'error'); $('#aoGo', wrap).disabled = false; }
+        };
+      };
+    }
+
+    // ---------------- Not arrived within 24 h ----------------
+    function drawLate(view) {
+      if (!notArrived) { view.innerHTML = '<div class="note">Not available yet — the database update for automatic arrivals has not been run.</div>'; return; }
+      const L = notArrived.lines, upto = notArrived.upto?.[whSel.value];
+      const now = Date.now();
+      view.innerHTML = `
+        <p class="muted small">Medicines ordered more than <b>${fmtH(Number(notArrived.hours))}</b> ago with nothing in the purchases yet, oldest first.
+          Arrivals are worked out from the purchase report (same distributor + medicine after the order). After ${notArrived.days} days with nothing, a medicine is marked bounced.
+          <br><b>Based on purchases uploaded up to ${upto ? fmtDateTime(upto) : '— (no purchases uploaded)'}</b> — anything that came in after that still shows here until the next purchase upload.</p>
+        <div class="row"><button class="btn ghost small" id="ldl">Download Excel</button></div>
+        ${L.length ? `<div class="scroll"><table class="tbl">
+          <tr><th>Medicine</th><th class="num">Qty</th><th>Distributor</th><th>PO No.</th><th>Ordered by</th><th>Ordered</th><th>Expected</th><th class="num">Waiting</th></tr>
+          ${L.map((x) => `<tr class="${(now - Date.parse(x.placed)) / 3600000 > 48 ? 'bounced-row' : ''}"><td><b>${hl(x.item_id, x.name)}</b> <span class="muted">${esc(x.pack)}</span></td>
+            <td class="num">${fmtNum(x.qty, 2)}</td><td>${esc(x.dist || '')}</td><td>${esc(x.no || '')}</td><td>${esc(x.by || '')}</td>
+            <td class="nowrap">${fmtDateTime(x.placed)}</td><td class="nowrap">${x.expected ? fmtDateTime(x.expected) : '—'}</td>
+            <td class="num"><b>${fmtH((now - Date.parse(x.placed)) / 3600000)}</b></td></tr>`).join('')}
+        </table></div>` : '<p class="muted">Everything ordered more than 24 h ago has arrived (as far as the uploaded purchases show). 👍</p>'}`;
+      $('#ldl', view).onclick = () => downloadExcel(`Not arrived ${warehouseName(whSel.value)} ${todayISO()}.xlsx`, {
+        'Not arrived': L.map((x) => ({ 'Medicine Name': x.name, 'Pack Size': x.pack, Qty: Number(x.qty), Distributor: x.dist || '', 'PO No.': x.no || '',
+          'Ordered by': x.by || '', Ordered: fmtDateTime(x.placed), Expected: x.expected ? fmtDateTime(x.expected) : '',
+          'Waiting (h)': +((now - Date.parse(x.placed)) / 3600000).toFixed(1) })) });
+    }
+
+    // ---------------- Short in market ----------------
+    // Only after checking BOTH Pharmarack and Retailer Shakti
+    function markShort(r) {
+      const wrap = document.createElement('div');
+      wrap.className = 'modal-wrap';
+      wrap.innerHTML = `<form class="modal"><h3>Short in market — ${esc(r.name)} <span class="muted">${esc(r.pack_size || '')}</span></h3>
+        <p>Before marking it short, check <b>both</b>:</p>
+        <label class="switch"><input type="checkbox" name="ph"> Checked on <b>Pharmarack</b> — not available</label>
+        <label class="switch"><input type="checkbox" name="rs"> Checked on <b>Retailer Shakti</b> — not available</label>
+        <label class="field"><span>Note (optional)</span><input name="note" placeholder="e.g. company stock out till 30 Nov" autocomplete="off"></label>
+        <p class="muted small">It stays on the Order Sheet (unticked) with your name, so it is checked again tomorrow. Admin or Manager may mark it found.</p>
+        <div class="modal-actions"><button type="button" class="btn ghost" data-a="no">Cancel</button><button class="btn primary" disabled>Mark short in market</button></div></form>`;
+      document.body.appendChild(wrap);
+      const f = $('form', wrap), go = $('button.primary', f);
+      const upd = () => { go.disabled = !(f.ph.checked && f.rs.checked); };
+      f.ph.onchange = upd; f.rs.onchange = upd;
+      $('[data-a="no"]', f).onclick = () => wrap.remove();
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await sb.rpc('mark_short', { p_warehouse_id: Number(whSel.value), p_item_id: r.item_id, p_pharmarack: f.ph.checked, p_rs: f.rs.checked, p_note: f.note.value }).then(check);
+          wrap.remove(); toast(`${r.name} marked short in market`);
+          userTicked.delete(r.item_id); unticked.add(r.item_id);
+          load();
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    }
+
+    function drawShort(view) {
+      const canFind = isRole('admin', 'manager');
+      const st = { short: '<span class="pill warn">Short</span>', found: '<span class="pill done">Found — order it</span>', ordered: '<span class="pill">Ordered</span>' };
+      view.innerHTML = `
+        <p class="muted small">Medicines marked "short in market" in the last 14 days (after checking Pharmarack and Retailer Shakti).
+          ${canFind ? 'If you find one available, click <b>Found — order it</b>: it goes back on the Order Sheet, ticked, with a note to the team.' : ''}
+          A medicine leaves this list once it is ordered again.</p>
+        <div class="row"><button class="btn ghost small" id="sdl">Download Excel</button></div>
+        ${shortList.length ? `<div class="scroll"><table class="tbl">
+          <tr><th>Medicine</th><th>Group</th><th class="num">Sold 30d</th><th>Last marked short</th><th class="num">Days</th><th>Note</th><th>Status</th>${canFind ? '<th></th>' : ''}</tr>
+          ${shortList.map((x) => `<tr data-id="${x.item_id}" class="${x.status === 'ordered' ? 'off' : ''}">
+            <td><b>${hl(x.item_id, x.name)}</b> <span class="muted">${esc(x.pack)}</span></td><td>${esc(x.grp || '')}</td><td class="num">${fmtNum(x.qty_30, 2)}</td>
+            <td class="nowrap">${fmtDateTime(x.last_mark)}<div class="small muted">${esc(x.marked_by || x.by || '')}</div></td>
+            <td class="num">${x.days > 1 ? `<b class="bounce-text">${x.days}</b>` : x.days}</td><td class="small">${esc(x.note || '')}</td>
+            <td>${st[x.status]}${x.status === 'found' ? `<div class="small">${esc(x.found_by || '')}</div>` : x.status === 'ordered' ? `<div class="small muted">${fmtDateTime(x.ordered_at)}</div>` : ''}</td>
+            ${canFind ? `<td>${x.status === 'short' ? '<button class="btn small sfound">Found — order it</button>' : ''}</td>` : ''}</tr>`).join('')}
+        </table></div>` : '<p class="muted">Nothing marked short in market in the last 14 days.</p>'}`;
+      $('#sdl', view).onclick = () => downloadExcel(`Short in market ${warehouseName(whSel.value)} ${todayISO()}.xlsx`, {
+        Short: shortList.map((x) => ({ 'Medicine Name': x.name, 'Pack Size': x.pack, Group: x.grp || '', 'Sold 30d': Number(x.qty_30 || 0),
+          'Last marked short': fmtDateTime(x.last_mark), 'Marked by': x.marked_by || x.by || '', Days: x.days, Note: x.note || '',
+          Status: { short: 'Short', found: 'Found — order it', ordered: 'Ordered' }[x.status], 'Found by': x.found_by || '',
+          Ordered: x.ordered_at ? fmtDateTime(x.ordered_at) : '' })) });
+      $$('button.sfound', view).forEach((b) => (b.onclick = async () => {
+        const x = shortList.find((y) => y.item_id === Number(b.closest('tr').dataset.id));
+        const note = await promptBox({ title: `Found — ${x.name}`, label: 'Where is it available? (shown to the team)', value: 'Available on Retailer Shakti', ok: 'Save' });
+        if (note === null || note === undefined) return;
+        try {
+          await sb.rpc('mark_found', { p_warehouse_id: Number(whSel.value), p_item_id: x.item_id, p_note: note }).then(check);
+          toast('Marked found — it is back on the Order Sheet');
+          unticked.delete(x.item_id);
+          await load(); tab = 'short'; draw();
+        } catch (e) { toast(e.message, 'error'); }
+      }));
+    }
+
+    // ---------------- Orders placed ----------------
+    async function drawHistory(view) {
+      view.innerHTML = '<div class="loading">Loading…</div>';
+      const H = drawHistory.f || (drawHistory.f = { from: isoDaysAgo(14), to: todayISO(), status: 'all', dist: '', by: '', q: '' });
+      const [orders, dl, people] = await Promise.all([
+        sb.from('orders').select('*').eq('warehouse_id', Number(whSel.value))
+          .gte('placed_at', `${H.from}T00:00:00+05:30`).lte('placed_at', `${H.to}T23:59:59+05:30`)
+          .order('placed_at', { ascending: false }).limit(1000).then(check),
+        sb.from('distributors').select('id, name, merged_into').order('name').then(check).then((r) => r.filter((d) => !d.merged_into)),
+        isRole('admin') ? sb.from('profiles').select('user_id, full_name').then(check) : Promise.resolve([]),
+      ]);
+      // bounced lines per order, for the status and the bounce report
+      const ids = orders.map((o) => o.id);
+      const lines = ids.length ? await fetchLines(ids) : [];
+      const byOrder = new Map();
+      lines.forEach((l) => { if (!byOrder.has(l.order_id)) byOrder.set(l.order_id, []); byOrder.get(l.order_id).push(l); });
+      const bouncedLines = (o) => (byOrder.get(o.id) || []).filter((l) => l.bounced);
+
+      const dn = Object.fromEntries(dl.map((d) => [d.id, d.name]));
+      const pn = Object.fromEntries(people.map((p) => [p.user_id, p.full_name]));
+      const nameOf = (o) => pn[o.placed_by] || (o.placed_by === state.profile.user_id ? state.profile.full_name : '');
+      const hrs = (a, b) => (Date.parse(b) - Date.parse(a)) / 3600000;
+      const clock = (iso) => fmtDateTime(iso);
+      const status = (o) => o.cancelled_at ? '<span class="pill failed">Cancelled</span>'
+        : o.received_at ? `<span class="pill done">${(byOrder.get(o.id) || []).length && bouncedLines(o).length === (byOrder.get(o.id) || []).length && !(byOrder.get(o.id) || []).some((l) => +l.arrived_qty > 0 || +l.supplied_qty > 0) ? 'Bounced — nothing arrived' : bouncedLines(o).length ? 'Part received' : 'Received'}</span>${o.received_source === 'purchase upload' ? '<div class="small muted">bill no. matched in purchase upload</div>' : o.received_source === 'auto' ? '<div class="small muted">matched from purchases</div>' : ''}
+            ${o.arrived_at ? `<div class="small">Arrived ${clock(o.arrived_at)} · TAT ${fmtH(Math.max(0, hrs(o.placed_at, o.arrived_at)))}${o.expected_at && Date.parse(o.arrived_at) > Date.parse(o.expected_at) ? ` <span class="bounce-text">(late ${fmtH(hrs(o.expected_at, o.arrived_at))})</span>` : ''}</div>` : o.received_source === 'auto' ? '' : '<div class="small muted">no arrival time</div>'}`
+        : `<span class="pill running">On order</span>${(() => { const ls = byOrder.get(o.id) || []; const got = ls.filter((l) => l.recv_at || Number(l.arrived_qty) > 0).length;
+            return got ? `<div class="small">${got} of ${ls.length} medicine(s) arrived</div>` : ''; })()}${o.expected_at ? (Date.parse(o.expected_at) < Date.now()
+            ? `<div class="small bounce-text"><b>Expected ${clock(o.expected_at)} · ${fmtH(hrs(o.expected_at, new Date().toISOString()))} late</b></div>`
+            : `<div class="small muted">Expected ${clock(o.expected_at)}</div>`) : ''}`;
+      const refs = (o) => o.invoice_no ? `<b>Inv ${esc(o.invoice_no)}</b><div class="small muted">${fmtDate(o.invoice_date)}${o.challan_no ? ` · Challan ${esc(o.challan_no)}` : ''}${o.invoice_auto ? ' · from purchase bill' : ''}</div>`
+        : o.challan_no ? `Challan ${esc(o.challan_no)}<div class="small warn-text">Invoice pending</div>` : '<span class="small warn-text">No invoice / challan yet</span>';
+      const canRefs = isRole('admin', 'purchase');
+      const byIds = [...new Set(orders.map((o) => o.placed_by))];
+
+      view.innerHTML = `
+        <div class="filters">
+          <input type="search" id="hq" placeholder="PO No. / invoice / challan…" value="${esc(H.q)}">
+          <select id="hs">
+            ${[['all', 'All statuses'], ['open', 'On order'], ['received', 'Received'], ['cancelled', 'Cancelled'], ['pending', 'Invoice pending'], ['bounce', 'Has bounces']]
+              .map(([v, l]) => `<option value="${v}" ${H.status === v ? 'selected' : ''}>${l}</option>`).join('')}
+          </select>
+          <select id="hd"><option value="">All distributors</option>${dl.map((d) => `<option value="${d.id}" ${String(H.dist) === String(d.id) ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+          <select id="hm"><option value="">Any way placed</option>${[...METHODS, ['none', 'Not recorded']].map(([v, l]) => `<option value="${v}" ${H.m === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select id="hb"><option value="">Placed by anyone</option>${byIds.map((u) => `<option value="${u}" ${H.by === u ? 'selected' : ''}>${esc(pn[u] || (u === state.profile.user_id ? state.profile.full_name : 'Team member'))}</option>`).join('')}</select>
+          <label class="small">From <input type="date" id="hf" value="${H.from}"></label>
+          <label class="small">To <input type="date" id="ht" value="${H.to}"></label>
+          <button class="btn ghost small" id="brep">Bounce report</button>
+        </div>
+        <p class="muted small">Orders count as "on order" for ${cfg.order_open_days || 2} day(s), or until received.</p>
+        <div id="hl"></div><div id="lines"></div>`;
+
+      const shown = () => orders.filter((o) => {
+        const q = H.q.trim().toLowerCase();
+        if (q && ![o.order_no, o.invoice_no, o.challan_no].some((x) => (x || '').toLowerCase().includes(q))) return false;
+        if (H.dist && String(o.distributor_id) !== String(H.dist)) return false;
+        if (H.by && o.placed_by !== H.by) return false;
+        if (H.m && (H.m === 'none' ? !!o.method : o.method !== H.m)) return false;
+        switch (H.status) {
+          case 'open': return !o.cancelled_at && !o.received_at;
+          case 'received': return !!o.received_at && !o.cancelled_at;
+          case 'cancelled': return !!o.cancelled_at;
+          case 'pending': return !o.cancelled_at && !o.invoice_no;
+          case 'bounce': return bouncedLines(o).length > 0;
+          default: return true;
+        }
+      });
+      const paint = () => {
+        const list = shown();
+        $('#hl', view).innerHTML = list.length ? `<div class="scroll"><table class="tbl">
+          <tr><th>PO No.</th><th>Placed</th><th>By</th><th>Distributor</th><th class="num">Medicines</th><th class="num">Strips</th><th>Challan / Invoice</th><th>Status</th><th></th></tr>
+          ${list.map((o) => {
+            const bl = bouncedLines(o);
+            return `<tr data-id="${o.id}"><td class="nowrap"><b>${esc(o.order_no || '')}</b>${o.note ? `<div class="small muted">${esc(o.note)}</div>` : ''}</td>
+            <td class="nowrap">${fmtDateTime(o.placed_at)}</td><td>${esc(nameOf(o))}</td><td><b>${esc(dn[o.distributor_id] || '—')}</b>${o.method ? `<div class="small muted">via ${esc(methodLabel(o))}</div>` : ''}</td>
+            <td class="num">${fmtNum(o.lines)}</td><td class="num">${fmtNum(o.total_qty, 2)}</td><td>${refs(o)}</td>
+            <td>${status(o)}${bl.length ? `<div class="small bounce-text">${bl.length} bounced</div>` : ''}</td>
+            <td class="nowrap"><button class="btn ghost small view">Lines</button>
+            ${canRefs && !o.cancelled_at ? `<button class="btn ghost small refs">${o.invoice_no || o.challan_no ? 'Edit invoice' : 'Add challan / invoice'}</button>` : ''}
+            ${!o.cancelled_at ? `<button class="btn ghost small recv">${o.received_at ? 'Edit received' : 'Receive'}</button>` : ''}
+            ${!o.cancelled_at && !o.received_at ? '<button class="btn ghost small canc">Cancel</button>' : ''}</td></tr>`;
+          }).join('')}
+          </table></div><p class="muted small">${fmtNum(list.length)} order(s)</p>` : '<p class="muted">No orders match.</p>';
+        wire();
+      };
+      const reload = () => drawHistory(view);
+      $('#hq', view).oninput = (e) => { H.q = e.target.value; paint(); };
+      $('#hs', view).onchange = (e) => { H.status = e.target.value; paint(); };
+      $('#hd', view).onchange = (e) => { H.dist = e.target.value; paint(); };
+      $('#hb', view).onchange = (e) => { H.by = e.target.value; paint(); };
+      $('#hm', view).onchange = (e) => { H.m = e.target.value; paint(); };
+      $('#hf', view).onchange = (e) => { H.from = e.target.value || isoDaysAgo(14); reload(); };
+      $('#ht', view).onchange = (e) => { H.to = e.target.value || todayISO(); reload(); };
+      $('#brep', view).onclick = () => bounceReport();
+
+      const orderOf = (b) => orders.find((x) => String(x.id) === b.closest('tr').dataset.id);
+      function wire() {
+        $$('button.view', view).forEach((b) => (b.onclick = () => showLines(orderOf(b))));
+        $$('button.refs', view).forEach((b) => (b.onclick = () => editRefs(orderOf(b))));
+        $$('button.recv', view).forEach((b) => (b.onclick = () => receive(orderOf(b))));
+        $$('button.canc', view).forEach((b) => (b.onclick = async () => {
+          if (!(await confirmBox({ title: 'Cancel this order?', html: '<p>Its medicines will no longer count as on order.</p>', ok: 'Cancel order', cancel: 'Keep', danger: true }))) return;
+          await sb.rpc('set_order_status', { p_order_id: Number(b.closest('tr').dataset.id), p_status: 'cancelled' }).then(check);
+          toast('Order cancelled'); afterChange();
+        }));
+      }
+      const afterChange = () => load().then(() => { tab = 'history'; draw(); });
+
+      const titleOf = (o) => `Order ${o.order_no || ''} — ${warehouseName(whSel.value)} — ${fmtDateTime(o.placed_at)} — ${dn[o.distributor_id] || ''}${o.invoice_no ? ` — Invoice ${o.invoice_no}` : o.challan_no ? ` — Challan ${o.challan_no}` : ''}`;
+      async function showLines(o) {
+        const ls = byOrder.get(o.id) || [];
+        const levels = await groupsFor(ls.map((l) => l.item_id));
+        let g = '';
+        const paintLines = () => {
+          const sl = ls.filter((l) => !g || grpKey(levels[l.item_id] || '') === g);
+          $('#ltab', view).innerHTML = `<tr><th>Medicine</th><th>Pack</th><th>Group</th><th class="num">Ordered</th><th class="num">Supplied</th><th class="num">Suggested</th></tr>
+            ${sl.map((l) => `<tr class="${l.bounced ? 'bounced-row' : ''}"><td>${hl(l.item_id, l.name)}</td><td>${esc(l.pack_size)}</td><td>${esc(levels[l.item_id] || '')}</td>
+              <td class="num">${fmtNum(l.qty, 2)}</td><td class="num">${l.supplied_qty == null ? (Number(l.arrived_qty) ? fmtNum(l.arrived_qty, 2) : '<span class="muted">waiting</span>') : fmtNum(l.supplied_qty, 2)}${l.bounced ? ' <span class="pill failed">bounced</span>' : ''}
+                ${Number(l.arrived_qty) > Number(l.qty) ? `<div class="small">+${fmtNum(l.arrived_qty - l.qty, 2)} extra</div>` : ''}
+                ${l.arrived_at ? `<div class="small muted">arrived ${fmtDateTime(l.arrived_at)} · ${fmtH(Math.max(0, (Date.parse(l.arrived_at) - Date.parse(o.placed_at)) / 3600000))}</div>` : ''}
+                ${l.other_dist_id ? `<div class="small">bought from ${esc(dn[l.other_dist_id] || 'another distributor')}</div>` : ''}</td>
+              <td class="num">${fmtNum(l.suggested_qty, 2)}</td></tr>`).join('')}`;
+        };
+        const gs = [...new Set(ls.map((l) => grpKey(levels[l.item_id] || '')))];
+        $('#lines', view).innerHTML = `<h3>${esc(titleOf(o))}</h3>
+          <div class="row"><select id="lg"><option value="">All groups</option>${gs.map((x) => `<option>${esc(x)}</option>`).join('')}</select>
+          <button class="btn ghost small" id="dlo">Download Excel</button></div><table class="tbl compact" id="ltab"></table>`;
+        $('#lg', view).onchange = (e) => { g = e.target.value; paintLines(); };
+        $('#dlo', view).onclick = () => downloadExcel(fileName(o.order_no, dn[o.distributor_id]),
+          { Order: [[titleOf(o)], [], ['Medicine Name', 'Pack Size', 'Qty (strips)', 'Supplied'], ...ls.map((l) => [l.name, l.pack_size, Number(l.qty), l.supplied_qty == null ? '' : Number(l.supplied_qty)])] });
+        paintLines();
+        $('#lines', view).scrollIntoView({ behavior: 'smooth' });
+      }
+
+      // Receive: supplied quantity per line; 0 = bounced
+      function receive(o) {
+        const ls = byOrder.get(o.id) || [];
+        const wrap = document.createElement('div');
+        wrap.className = 'modal-wrap';
+        wrap.innerHTML = `<form class="modal wide"><h3>Receive ${esc(o.order_no || '')} — ${esc(dn[o.distributor_id] || '')}</h3>
+          <p class="muted small">Change <b>Supplied</b> for anything that didn't come in full. Tick <b>Bounced</b> if it didn't come at all.
+            Bounced medicines go straight back on the Order Sheet so you can order them from another distributor.</p>
+          <div class="scroll modal-scroll"><table class="tbl compact"><tr><th>Medicine</th><th class="num">Ordered</th><th class="num">Supplied</th><th>Bounced</th></tr>
+          ${ls.map((l) => `<tr data-i="${l.item_id}"><td>${esc(l.name)} <span class="muted">${esc(l.pack_size)}</span></td><td class="num">${fmtNum(l.qty, 2)}</td>
+            <td class="num"><input type="number" class="sup" min="0" max="${l.qty}" step="any" value="${l.supplied_qty == null ? Number(l.qty) : Number(l.supplied_qty)}"></td>
+            <td><input type="checkbox" class="bnc" ${l.supplied_qty != null && Number(l.supplied_qty) === 0 ? 'checked' : ''}></td></tr>`).join('')}</table></div>
+          <label class="field inline"><span>Goods arrived at</span><input type="datetime-local" name="arr" value="${localInput(o.arrived_at || Date.now())}" max="${localInput(Date.now() + 600000)}" required></label>
+          <p class="muted small">Change it if the goods came earlier than now — Turn Around Time uses this.</p>
+          <div class="modal-actions"><button type="button" class="btn ghost" data-a="no">Cancel</button><button class="btn primary">Save — received</button></div></form>`;
+        document.body.appendChild(wrap);
+        $$('input.bnc', wrap).forEach((cb) => (cb.onchange = () => {
+          const tr = cb.closest('tr'), inp = $('input.sup', tr);
+          inp.value = cb.checked ? 0 : (ls.find((l) => String(l.item_id) === tr.dataset.i)?.qty || 0);
+        }));
+        $$('input.sup', wrap).forEach((inp) => (inp.oninput = () => { $('input.bnc', inp.closest('tr')).checked = Number(inp.value) === 0; }));
+        $('[data-a="no"]', wrap).onclick = () => wrap.remove();
+        $('form', wrap).onsubmit = async (e) => {
+          e.preventDefault();
+          const payload = $$('tr[data-i]', wrap).map((tr) => ({ item_id: Number(tr.dataset.i), supplied: Math.max(Number($('input.sup', tr).value) || 0, 0) }));
+          try {
+            const arr = $('form', wrap).arr.value;
+            await sb.rpc('receive_order', { p_order_id: o.id, p_lines: payload, p_source: 'manual', p_arrived_at: arr ? new Date(arr).toISOString() : null }).then(check);
+            const b = payload.filter((p) => p.supplied < Number(ls.find((l) => l.item_id === p.item_id)?.qty || 0)).length;
+            wrap.remove(); toast(b ? `Received. ${b} line(s) bounced or short — they are back on the Order Sheet.` : 'Received');
+            afterChange();
+          } catch (err) { toast(err.message, 'error'); }
+        };
+      }
+
+      function editRefs(o) {
+        const wrap = document.createElement('div');
+        wrap.className = 'modal-wrap';
+        wrap.innerHTML = `<form class="modal"><h3>Challan / Invoice — ${esc(o.order_no || '')}</h3>
+          <p class="muted small">${esc(dn[o.distributor_id] || '')}, ${fmtDateTime(o.placed_at)}, ${fmtNum(o.lines)} medicines. Enter the challan no. now if the invoice isn't ready; add the invoice no. later.
+            When the purchase file with this bill no. is uploaded, the order is received automatically and anything missing from the bill is marked bounced.</p>
+          <label class="field"><span>Challan no.</span><input name="c" value="${esc(o.challan_no || '')}" autocomplete="off"></label>
+          <label class="field"><span>Invoice no.</span><input name="i" value="${esc(o.invoice_no || '')}" autocomplete="off"></label>
+          <label class="field"><span>Invoice date</span><input name="d" type="date" value="${o.invoice_date || todayISO()}"></label>
+          ${!o.received_at ? `<label class="field"><span>Expected delivery</span><input name="x" type="datetime-local" value="${o.expected_at ? localInput(o.expected_at) : ''}"></label>` : ''}
+          <div class="modal-actions"><button type="button" class="btn ghost" data-a="no">Cancel</button><button class="btn primary">Save</button></div></form>`;
+        document.body.appendChild(wrap);
+        const f = $('form', wrap);
+        f.c.focus();
+        $('[data-a="no"]', wrap).onclick = () => wrap.remove();
+        f.onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await sb.rpc('set_order_refs', { p_order_id: o.id, p_challan: f.c.value, p_invoice: f.i.value, p_invoice_date: f.i.value.trim() ? f.d.value : null }).then(check);
+            if (f.x && f.x.value !== (o.expected_at ? localInput(o.expected_at) : '')) {
+              const x = f.x.value ? new Date(f.x.value).toISOString() : null;
+              await sb.rpc('set_order_expected', { p_order_id: o.id, p_expected: x }).then(check);
+              o.expected_at = x;
+            }
+            Object.assign(o, { challan_no: f.c.value.trim() || null, invoice_no: f.i.value.trim() || null, invoice_date: f.i.value.trim() ? f.d.value : null });
+            wrap.remove(); toast('Saved'); paint();
+          } catch (err) { toast(err.message, 'error'); }
+        };
+      }
+
+      // Bounces per distributor for the chosen dates
+      function bounceReport() {
+        const stats = new Map();
+        for (const o of orders) {
+          if (o.cancelled_at || !o.received_at) continue;
+          const s = stats.get(o.distributor_id) || { orders: 0, lines: 0, strips: 0, bLines: 0, bStrips: 0 };
+          const ls = byOrder.get(o.id) || [];
+          s.orders++; s.lines += ls.length;
+          ls.forEach((l) => { s.strips += Number(l.qty); if (l.bounced) { s.bLines++; s.bStrips += Number(l.qty) - Number(l.supplied_qty || 0); } });
+          stats.set(o.distributor_id, s);
+        }
+        const rowsB = [...stats].map(([d, s]) => ({ d, ...s, pct: s.lines ? (100 * s.bLines) / s.lines : 0 })).sort((a, b) => b.pct - a.pct);
+        $('#lines', view).innerHTML = `<h3>Bounce report — ${fmtDate(H.from)} to ${fmtDate(H.to)} (received orders)</h3>
+          ${rowsB.length ? `<table class="tbl compact"><tr><th>Distributor</th><th class="num">Orders</th><th class="num">Lines</th><th class="num">Bounced lines</th><th class="num">Bounce %</th><th class="num">Strips not supplied</th></tr>
+          ${rowsB.map((r) => `<tr><td>${esc(dn[r.d] || '—')}</td><td class="num">${r.orders}</td><td class="num">${r.lines}</td><td class="num">${r.bLines}</td>
+            <td class="num"><b class="${r.pct >= 10 ? 'bounce-text' : ''}">${r.pct.toFixed(1)}%</b></td><td class="num">${fmtNum(r.bStrips, 2)}</td></tr>`).join('')}</table>`
+          : '<p class="muted">No received orders in these dates.</p>'}`;
+        $('#lines', view).scrollIntoView({ behavior: 'smooth' });
+      }
+      paint();
+    }
+
+    async function fetchLines(ids) {
+      const out = [];
+      for (let i = 0; i < ids.length; i += 150) {
+        const part = await sb.from('order_lines').select('order_id, item_id, qty, suggested_qty, supplied_qty, bounced, arrived_qty, arrived_at, recv_at, other_dist_id, auto').in('order_id', ids.slice(i, i + 150)).then(check);
+        out.push(...part);
+      }
+      const itemIds = [...new Set(out.map((l) => l.item_id))];
+      const names = {};
+      for (let i = 0; i < itemIds.length; i += 300) {
+        const it = await sb.from('items').select('id, name, pack_size').in('id', itemIds.slice(i, i + 300)).then(check);
+        it.forEach((x) => (names[x.id] = x));
+      }
+      return out.map((l) => ({ ...l, name: names[l.item_id]?.name || '', pack_size: names[l.item_id]?.pack_size || '' }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    }
+    async function groupsFor(itemIds) {
+      const g = {};
+      for (let i = 0; i < itemIds.length; i += 300) {
+        const lv = await sb.from('item_levels').select('item_id, grp').eq('warehouse_id', Number(whSel.value)).in('item_id', itemIds.slice(i, i + 300)).then(check);
+        lv.forEach((x) => (g[x.item_id] = x.grp));
+      }
+      return g;
+    }
+
+    await load();
+  },
+};
+
+// "GC-201126-03 M-s Jai Medical Agency.xlsx"
+function fileName(no, dist) {
+  return `${no || 'Order'} ${String(dist || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim()}.xlsx`;
+}
+
+// why a medicine from the stock upload is not on the Order Sheet
+function reason(r) {
+  if (r.disc) return 'Discontinued (Duplicate Items list) — not ordered';
+  if (r.closing === null) return 'No loose-to-strip conversion — fix in Item master';
+  if (!r.can_order) return r.why || 'No sales in the last year';
+  if (r.open > 0 && r.closing + r.open >= r.min_stock) return `Already on order (${r.open})`;
+  if (r.recv > 0 && r.counted < r.min_stock) return `Received after the stock count (+${r.recv}) — now ${r.closing} ≥ Min ${r.min_stock}`;
+  return `Enough stock (${r.closing} ≥ Min ${r.min_stock})`;
+}
+function isoDaysAgo(n) {
+  const d = new Date(Date.now() - n * 86400000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function reasonOrder(r) {
+  const t = reason(r);
+  return t.startsWith('No loose') ? 0 : t.startsWith('Already') ? 1 : t.startsWith('Enough') ? 2 : 3;
+}
+
+// strip HTML for the Excel download
+function plain(html) {
+  const d = document.createElement('div');
+  d.innerHTML = html;
+  const t = d.textContent.trim();
+  const n = Number(t.replace(/,/g, ''));
+  return t !== '' && isFinite(n) && /^[\d,.\-]+$/.test(t) ? n : t;
+}
