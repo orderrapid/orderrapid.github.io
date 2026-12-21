@@ -77,3 +77,23 @@ label.check { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
   .oline { position: relative; padding-right: 30px; }
   .oline .more { position: absolute; right: -4px; top: 4px; }
 }
+/* Place order screen */
+.pfilters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 10px; }
+.calling { display: flex; align-items: center; gap: 10px; background: #eef4f2; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 6px 0 12px; flex-wrap: wrap; }
+.calling input { flex: 1; min-width: 220px; }
+.ptab tr.on td { background: #e7f6ec; }
+.ptab td { vertical-align: top; }
+.ptab .oq { width: 70px; }
+.ptab .tk { width: 20px; height: 20px; }
+.rest { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 6px 8px; margin-top: 4px; min-width: 170px; }
+.rest label { display: block; color: var(--ink); white-space: nowrap; }
+.dcard { border: 2px solid var(--good); position: sticky; bottom: 70px; z-index: 2; box-shadow: 0 -4px 14px rgba(0,0,0,.06); max-height: 45vh; overflow: auto; }
+.pgrid { display: grid; grid-template-columns: 1.2fr .9fr 1.4fr auto; gap: 0 10px; align-items: end; margin-top: 8px; }
+.pgrid .btn { margin-bottom: 12px; height: 40px; }
+.prow { cursor: pointer; }
+@media (max-width: 760px) {
+  .pfilters { grid-template-columns: 1fr 1fr; }
+  .pgrid { grid-template-columns: 1fr; }
+  .dcard { bottom: 64px; }
+}
+@media (min-width: 761px) { .dcard { bottom: 10px; } }

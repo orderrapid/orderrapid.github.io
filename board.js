@@ -5,16 +5,16 @@ import { ops, areaName, distName, byOrder, waitInfo, lateBy, attention, medList,
 import { loadBoard, orderHead, lineRow, timeChip, wireMore, storeList, pickupList } from './field.js';
 
 const CHIPS = [
-  ['attn', 'Needs attention'], ['check', 'Purchase check'], ['short', 'Tell customer (short)'], ['order', 'Order'],
-  ['assign', 'Assign pickup'], ['pilot', 'With pilot'], ['wh', 'Warehouse check'], ['wait', 'Waiting other meds'],
+  ['attn', 'Needs attention'], ['place', 'Place order'], ['short', 'Short — tell customer'],
+  ['pilot', 'With delivery boy'], ['wh', 'Warehouse check'], ['wait', 'Waiting other meds'],
   ['call', 'Call customer'], ['disp', 'Hand to pickers'], ['handed', 'Handed today'],
 ];
-const F = { area: '', chip: 'check', q: '' };
+const F = { area: '', chip: 'attn', q: '' };
 const inChip = (l, c) => {
   if (c === 'attn') return attention(l).length > 0 && ['open', 'short'].includes(l.status);
   if (c === 'short') return l.status === 'short' && (!l.informed_at || l.proof_status === 'rejected');
   if (c === 'handed') return !!l.dispatched_at;
-  const st = { check: 2, order: 3, assign: 4, pilot: 5, wh: 6, wait: 7, call: 8, disp: 9 }[c];
+  const st = { place: 3, pilot: 5, wh: 6, wait: 7, call: 8, disp: 9 }[c];
   return l.status === 'open' && l.stage === st;
 };
 
@@ -37,7 +37,7 @@ export async function drawBoard(el) {
   $('#ba', el).onchange = (e) => { F.area = e.target.value; drawBoard(el); };
   const bq = $('#bq', el);
   bq.oninput = () => { clearTimeout(bq._t); bq._t = setTimeout(() => { F.q = bq.value; drawBoard(el).then(() => { const n = $('#bq', el); n?.focus(); n?.setSelectionRange(n.value.length, n.value.length); }); }, 350); };
-  $$('.chips2 button', el).forEach((b) => (b.onclick = () => { F.chip = b.dataset.c; drawBoard(el); }));
+  $$('.chips2 button', el).forEach((b) => (b.onclick = () => { if (b.dataset.c === 'place') { location.hash = '#/place'; return; } F.chip = b.dataset.c; drawBoard(el); }));
   const box = $('#bl', el), reload = () => drawBoard(el);
   const sel = lines.filter((l) => inChip(l, F.chip));
   if (['wh', 'wait', 'call', 'disp', 'handed'].includes(F.chip)) {
@@ -46,24 +46,27 @@ export async function drawBoard(el) {
   }
   if (F.chip === 'pilot') return pickupList(box, lines, reload, { office: true });
   if (!sel.length) { box.innerHTML = `<p class="empty">${F.chip === 'attn' ? 'Nothing needs attention 👍' : 'Nothing here right now.'}</p>`; return; }
-  ({ attn: drawAttn, check: drawCheck, short: drawShort, order: drawOrder, assign: drawAssign })[F.chip](box, sel, lines, reload);
+  ({ attn: drawAttn, short: drawShort })[F.chip](box, sel, lines, reload);
+}
+
+// Short screen (own menu item): medicines marked short — tell the customer with proof
+export async function drawShortScreen(el) {
+  const all = await loadBoard(null, 0);
+  const sel = all.filter((l) => inChip(l, 'short'));
+  const wait = all.filter((l) => l.status === 'short' && l.informed_at && l.customer_reply === 'no_reply' && l.proof_status !== 'rejected');
+  el.innerHTML = `<div class="ohdr"><h2>Short — tell the customer</h2><button class="btn ghost small" id="rf">Refresh</button></div>
+    <div id="sb"></div>
+    ${wait.length ? `<h3 class="sub">Told, no reply yet — call again (${new Set(wait.map((l) => l.order_no)).size})</h3><div id="sw"></div>` : ''}`;
+  $('#rf', el).onclick = () => drawShortScreen(el);
+  const reload = () => drawShortScreen(el);
+  if (sel.length) drawShort($('#sb', el), sel, all, reload); else $('#sb', el).innerHTML = '<p class="empty">No short medicine waiting. 👍</p>';
+  if (wait.length) drawAttn($('#sw', el), wait, all, reload);
 }
 
 // most late first, then the earliest promise to the customer
 const due = (o) => Math.min(...o.lines.map((l) => (l.scheduled_at ? Date.parse(l.scheduled_at) : Infinity)));
 const sortOrders = (os) => os.sort((a, b) => (Math.max(...b.lines.map(lateBy)) - Math.max(...a.lines.map(lateBy))) || (due(a) - due(b)));
 
-// ---- 2 purchase check ----
-function drawCheck(box, sel, all, reload) {
-  box.innerHTML = sortOrders(byOrder(sel)).map((o) => `<div class="ocard">${orderHead(o, timeChip(o.lines[0]))}
-    ${o.lines.map((l) => lineRow(l, `<button class="btn small" data-av="${l.id}">Available</button><button class="btn small danger-o" data-sh="${l.id}">Short</button>`)).join('')}
-    ${o.lines.length > 1 ? `<div class="ofoot"><button class="btn primary small" data-all="${o.lines.map((l) => l.id).join(',')}">All available</button></div>` : ''}</div>`).join('');
-  const go = async (ids, r) => { try { await call('ops_check', { p_ids: ids, p_result: r }); reload(); } catch (e) { toast(e.message, 'error'); } };
-  $$('[data-av]', box).forEach((b) => (b.onclick = () => go([Number(b.dataset.av)], 'available')));
-  $$('[data-sh]', box).forEach((b) => (b.onclick = () => go([Number(b.dataset.sh)], 'short')));
-  $$('[data-all]', box).forEach((b) => (b.onclick = () => go(b.dataset.all.split(',').map(Number), 'available')));
-  wireMore(box, all, reload);
-}
 
 // ---- short: tell the customer, with proof ----
 function drawShort(box, sel, all, reload) {
@@ -143,44 +146,4 @@ function drawAttn(box, sel, all, reload) {
   wireMore(box, all, reload);
 }
 
-// ---- 3 order from distributor (tick lines, choose distributor) ----
-function drawOrder(box, sel, all, reload) {
-  box.innerHTML = `<div class="bulk card">
-      <label class="field"><span>Distributor</span><input id="od" list="dl" placeholder="Type to search"><datalist id="dl">${ops.distributors.map((d) => `<option value="${esc(d.name)}">`).join('')}</datalist></label>
-      <label class="field"><span>How placed</span><select id="ov">${Object.entries(VIA).map(([v, l]) => opt(v, l)).join('')}</select></label>
-      <button class="btn primary" id="ogo">Ordered (<span id="on">0</span>)</button></div>
-    ${sortOrders(byOrder(sel)).map((o) => `<div class="ocard">${orderHead(o, timeChip(o.lines[0]))}
-      ${o.lines.map((l) => lineRow(l, `<label class="tick"><input type="checkbox" class="ot" value="${l.id}"> ${l.rio_dist ? `<span class="muted small">Rio: ${esc(l.rio_dist)}</span>` : ''}</label>`)).join('')}</div>`).join('')}`;
-  const n = () => ($('#on', box).textContent = $$('.ot:checked', box).length);
-  $$('.ot', box).forEach((c) => (c.onchange = n));
-  $('#ogo', box).onclick = async () => {
-    const ids = $$('.ot:checked', box).map((c) => Number(c.value));
-    const d = ops.distributors.find((x) => x.name.toLowerCase() === $('#od', box).value.trim().toLowerCase());
-    if (!ids.length) return toast('Tick the medicines you ordered', 'error');
-    if (!d) return toast('Choose the distributor from the list', 'error');
-    try { await call('ops_order', { p_ids: ids, p_distributor_id: d.id, p_via: $('#ov', box).value }); toast(`${ids.length} ordered from ${d.name}`); reload(); }
-    catch (e) { toast(e.message, 'error'); }
-  };
-  wireMore(box, all, reload);
-}
 
-// ---- 4 assign pickup: one card per area + distributor ----
-function drawAssign(box, sel, all, reload) {
-  const g = new Map();
-  sel.forEach((l) => { const k = `${l.warehouse_id}|${l.distributor_id}`; if (!g.has(k)) g.set(k, []); g.get(k).push(l); });
-  box.innerHTML = [...g.entries()].map(([k, ls]) => `<div class="ocard" data-g="${k}">
-      <div class="ohead"><div><b>${esc(ls[0].dist_name || distName(ls[0].distributor_id))}</b> <span class="muted small">→ ${esc(areaName(ls[0].warehouse_id))} · ${ls.length} medicine(s) · ${new Set(ls.map((l) => l.order_no)).size} order(s)</span></div>${timeChip(ls[0])}</div>
-      ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)} · ordered ${hm(l.ordered_at)}</span>`)).join('')}
-      <div class="ofoot row wrap">
-        <select class="ap"><option value="">Choose pilot…</option>${ops.pilots.map((p) => opt(p.id, `${p.name}${p.area ? ` (${areaName(p.area)})` : ''}`, p.area && String(p.area) === String(ls[0].warehouse_id) ? p.id : '')).join('')}</select>
-        <input class="aq" placeholder="or porter name / booking">
-        <button class="btn primary" data-ids="${ls.map((l) => l.id)}">Assign</button></div></div>`).join('');
-  $$('[data-ids]', box).forEach((b) => (b.onclick = async () => {
-    const card = b.closest('.ocard');
-    const pilot = $('.ap', card).value || null, porter = $('.aq', card).value;
-    if (!pilot && !porter.trim()) return toast('Choose a pilot or type the porter', 'error');
-    try { await call('ops_assign', { p_ids: b.dataset.ids.split(',').map(Number), p_pilot: pilot, p_porter: porter }); toast('Pickup assigned'); reload(); }
-    catch (e) { toast(e.message, 'error'); }
-  }));
-  wireMore(box, all, reload);
-}
