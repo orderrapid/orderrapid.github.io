@@ -43,7 +43,7 @@ async function boot() {
   try {
     await bootstrap();
   } catch (e) {
-    app.innerHTML = `<div class="center-card card"><h2>Arrangement app</h2><p>${esc(/role|Not allowed/i.test(e.message)
+    app.innerHTML = `<div class="center-card card"><h2>Rio Purchase App</h2><p>${esc(/role|Not allowed/i.test(e.message)
       ? 'Your account does not have a role for this app yet. Ask Admin to give you a role (Pilot, Store team, Purchase…) in the Users screen of the purchase app.'
       : e.message)}</p>${/SQL|function/i.test(e.message) ? '<p class="muted small">Admin: run SQL file 32 in Supabase.</p>' : ''}
       <div class="row"><button class="btn" onclick="location.reload()">Reload</button><button class="btn ghost" id="out">Sign out</button></div></div>`;
@@ -57,7 +57,7 @@ async function boot() {
 
 function login(msg = '') {
   app.innerHTML = `<div class="login"><div class="login-card card">
-    <div class="brand big"><span class="logo">℞</span>Arrangements</div>
+    <div class="brand big"><img src="icon-192.png" alt="" class="applogo big">Rio Purchase App</div>
     <h2>Sign in</h2>
     ${msg ? `<div class="note error">${esc(msg)}</div>` : ''}
     <form id="auth">
@@ -79,7 +79,7 @@ function shell() {
   const s = mine();
   app.innerHTML = `
     <header class="otop">
-      <div class="brand"><span class="logo">℞</span>Arrangements</div>
+      <div class="brand"><img src="icon-192.png" alt="" class="applogo">Rio Purchase App</div>
       <nav class="onav">${s.map(([k, l]) => `<a href="#/${k}" data-k="${k}">${l}</a>`).join('')}</nav>
       <div class="who">
         ${isOffice() ? '<a class="btn ghost small" href="../">Purchase app</a>' : ''}

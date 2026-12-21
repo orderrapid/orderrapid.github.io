@@ -97,3 +97,4 @@ label.check { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
   .dcard { bottom: 64px; }
 }
 @media (min-width: 761px) { .dcard { bottom: 10px; } }
+.applogo { width: 28px; height: 28px; border-radius: 7px; margin-right: 8px; vertical-align: middle; } .applogo.big { width: 44px; height: 44px; border-radius: 11px; }
