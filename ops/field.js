@@ -86,7 +86,7 @@ export function storeList(el, lines, mode, reload) {
   el.innerHTML = orders.map((o) => {
     const ids = o.lines.map((l) => l.id).join(',');
     let foot = '';
-    if (mode === 'wh') foot = `<div class="row"><button class="btn" data-a="wrong" data-ids="${ids}">Wrong / damaged</button><button class="btn primary" data-a="ok" data-ids="${ids}">All checked OK</button></div>`;
+    if (mode === 'wh') foot = `<div class="row"><button class="btn" data-a="wrong" data-ids="${ids}">Wrong / not received</button><button class="btn primary" data-a="ok" data-ids="${ids}">All checked OK</button></div>`;
     if (mode === 'call') foot = `<a class="btn primary wide" href="${telLink(o.phone)}" data-a="dial" data-ids="${ids}">📞 Call ${esc(o.phone || '')}</a>
       <div class="row"><button class="btn" data-a="collect" data-ids="${ids}">Will collect</button><button class="btn" data-a="deliver" data-ids="${ids}">Deliver</button>
       <button class="btn" data-a="no_answer" data-ids="${ids}">No answer</button></div>
@@ -95,7 +95,7 @@ export function storeList(el, lines, mode, reload) {
       <button class="btn primary wide" data-a="dispatch" data-ids="${ids}">Handed to picker team</button>`;
     if (mode === 'wait') foot = `<p class="muted small">Waiting for: ${esc([...new Set(lines.filter((x) => x.order_no === o.order_no && x.warehouse_id === o.warehouse_id && x.stage < 7 && ['open', 'short'].includes(x.status)).map((x) => `${x.item_name} (${waitInfo(x).label})`))].join(', ') || '—')}</p>`;
     if (mode === 'handed') foot = `<p class="muted small">Handed ${hm(o.lines[0].dispatched_at)} by ${esc(o.lines[0].dispatched_by || '')}${o.lines[0].in_rio ? '' : ' · billed'}</p>`;
-    const right = (l) => (mode === 'wh' ? `<span class="muted small">got ${fmtNum(l.picked_qty ?? l.qty)}${l.dist_name ? ` · ${esc(l.dist_name)}` : ''}</span>` : '');
+    const right = (l) => (mode === 'wh' ? `<span class="muted small">${esc(l.dist_name || '')}${l.delivery === 'direct' ? ' · <span class="chip">Distributor direct</span>' : ` · got ${fmtNum(l.picked_qty ?? l.qty)}`}${l.invoice_no ? ` · Inv ${esc(l.invoice_no)}` : ''}</span>` : '');
     return `<div class="ocard">${orderHead(o, timeChip(o.lines[0]))}${o.lines.map((l) => lineRow(l, right(l))).join('')}<div class="ofoot">${foot}</div></div>`;
   }).join('');
   const go = async (fn, args, msg) => { try { await call(fn, args); if (msg) toast(msg); reload(); } catch (e) { toast(e.message, 'error'); } };
@@ -110,8 +110,8 @@ export function storeList(el, lines, mode, reload) {
       wrap.className = 'modal-wrap';
       wrap.innerHTML = `<div class="modal"><h3>Which medicine is wrong or damaged?</h3>
         ${opts.map((l) => `<label class="check"><input type="checkbox" value="${l.id}"> ${esc(l.item_name)} ×${fmtNum(l.qty)}</label>`).join('')}
-        <label class="field"><span>What is wrong</span><input id="wn" placeholder="e.g. 10 Tablet instead of 15, broken strip"></label>
-        <p class="muted small">It goes back to the purchase team to order again. The others are marked OK.</p>
+        <label class="field"><span>What is wrong</span><input id="wn" placeholder="e.g. not received, 10 Tablet instead of 15, broken strip"></label>
+        <p class="muted small">It goes back to the purchase team's Place order list. The others are marked OK.</p>
         <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save</button></div></div>`;
       document.body.appendChild(wrap);
       wrap.onclick = async (ev) => {
@@ -147,7 +147,7 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
     const l0 = ls[0], late = lateBy(l0);
     return `<div class="ocard ${late > 0 ? 'late' : ''}">
       <div class="ohead"><div><b>${esc(l0.dist_name || distName(l0.distributor_id) || 'Distributor')}</b>
-        <div class="muted small">for ${esc(areaName(l0.warehouse_id))} · assigned ${hm(l0.assigned_at)}${office ? ` · ${esc(l0.pilot_name || l0.porter || '')}` : ''}</div></div>
+        <div class="muted small">${l0.invoice_no ? `Invoice <b>${esc(l0.invoice_no)}</b> · ` : ''}for ${esc(areaName(l0.warehouse_id))} · given ${hm(l0.assigned_at)}${office ? ` · ${esc(l0.pilot_name || (l0.porter ? `Porter: ${l0.porter}` : ''))}` : ''}</div></div>
         <span class="chip ${late > 0 ? 'bad' : ''}">${late > 0 ? `Late ${dur(late)}` : `${dur(minsSince(l0.assigned_at))}`}</span></div>
       ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)}</span>`)).join('')}
       <div class="ofoot row">${office ? `<button class="btn" data-re="${id}">Change pilot</button>` : ''}<button class="btn primary" data-pk="${id}">Picked up</button></div></div>`;

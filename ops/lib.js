@@ -20,10 +20,10 @@ export const target = (k) => Number(ops.settings?.targets?.[k] ?? 60);
 
 // what each step waits for (ops_lines.stage)
 export const STAGE = {
-  2: 'Purchase check', 3: 'Order from distributor', 4: 'Assign pickup', 5: 'With pilot', 6: 'Warehouse check',
+  2: 'Place order', 3: 'Place order', 4: 'Place order', 5: 'With delivery boy / porter', 6: 'Warehouse check',
   7: 'Waiting for other medicines', 8: 'Call customer', 9: 'Hand to pickers', 10: 'Handed to pickers',
 };
-export const STEP_NAME = { check: 'Purchase check', inform: 'Tell customer (short)', order: 'Ordered', assign: 'Pickup assigned',
+export const STEP_NAME = { short: 'Marked short', check: 'Purchase check', inform: 'Tell customer (short)', order: 'Ordered (medicine)', assign: 'Pickup assigned',
   pickup: 'Picked up', arrival: 'Warehouse check', call: 'Customer called', dispatch: 'Handed to pickers' };
 export const PROBLEMS = ['Not found in store', 'Prescription needed', 'Customer cancelled', 'Wrong medicine', 'Damaged / expiry', 'Other'];
 export const VIA = { call: 'Call', pharmarack: 'Pharmarack', whatsapp: 'WhatsApp', software: 'Distributor software', other: 'Other' };
@@ -34,8 +34,8 @@ export function waitInfo(l) {
   if (l.status === 'short') return l.informed_at ? { from: l.informed_at, key: null, label: 'Waiting for customer reply' }
     : { from: l.checked_at, key: 'inform', label: 'Tell customer (short)' };
   const m = {
-    2: [l.first_seen, 'check'], 3: [l.problem_at && l.problem ? l.problem_at : l.checked_at, 'order'], 4: [l.ordered_at, 'assign'],
-    5: [l.assigned_at, 'pickup'], 6: [l.picked_at, 'arrival'], 7: [l.arrived_at, null], 8: [l.ready_at, 'call'],
+    2: [l.first_seen, 'order'], 3: [l.problem_at && l.problem ? l.problem_at : l.first_seen, 'order'], 4: [l.first_seen, 'order'],
+    5: [l.assigned_at, 'pickup'], 6: [l.picked_at || l.ordered_at, l.picked_at ? 'arrival' : 'pickup'], 7: [l.arrived_at, null], 8: [l.ready_at, 'call'],
     9: [l.called_at, 'dispatch'], 10: [l.dispatched_at, 'not_billed'],
   }[l.stage] || [null, null];
   return { from: m[0], key: m[1], label: STAGE[l.stage] };

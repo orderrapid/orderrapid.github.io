@@ -54,7 +54,8 @@ const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOSt
 const P = { from: '', to: '', area: '' };
 export async function drawPerf(el) {
   if (!P.from) { P.from = iso(new Date()); P.to = P.from; }
-  const rows = await call('ops_performance', { p_from: P.from, p_to: P.to, p_warehouse_id: P.area ? Number(P.area) : null });
+  const args = { p_from: P.from, p_to: P.to, p_warehouse_id: P.area ? Number(P.area) : null };
+  const [rows, ord] = await Promise.all([call('ops_performance', args), call('ops_order_perf', args).catch(() => [])]);
   const people = new Map();
   rows.forEach((r) => {
     if (!people.has(r.person)) people.set(r.person, { person: r.person, done: 0, on: 0, timed: 0, steps: [] });
@@ -72,9 +73,13 @@ export async function drawPerf(el) {
         <td class="num"><span class="chip ${on === null ? '' : on >= 90 ? 'ok' : on >= 70 ? 'warn' : 'bad'}">${on === null ? '—' : on + '%'}</span></td>
         <td class="small">${p.steps.sort((a, b) => b.done - a.done).map((s) => `${esc(STEP_NAME[s.step] || s.step)}: <b>${s.done}</b> · ${s.avg_min === null ? '—' : dur(s.avg_min)} · ${pct(s.on_time, s.timed) ?? '—'}%`).join('<br>')}</td></tr>`; }).join('')}
       </table></div>
-      <p class="muted small">On time = done within the target (Settings): purchase check ${target('check')} min, tell customer ${target('inform')} min, order ${target('order')} min, assign ${target('assign')} min,
+      <p class="muted small">On time = done within the target (Settings): place order ${target('order')} min, tell customer ${target('inform')} min,
         pickup ${dur(target('pickup'))}, warehouse check ${target('arrival')} min, call ${target('call')} min, hand over ${target('dispatch')} min.</p>`
-      : '<p class="empty">No steps done in these dates.</p>'}`;
+      : '<p class="empty">No steps done in these dates.</p>'}
+    ${ord.length ? `<h3 class="sub">Distributor orders placed (start = distributor chosen → placed)</h3>
+      <div class="scroll"><table class="tbl compact"><tr><th>Person</th><th class="num">Orders</th><th class="num">Medicines</th><th class="num">Average time</th><th class="num">Longest</th></tr>
+      ${ord.sort((a, b) => b.orders - a.orders).map((o) => `<tr><td><b>${esc(o.person || '')}</b></td><td class="num">${fmtNum(o.orders)}</td><td class="num">${fmtNum(o.medicines)}</td>
+        <td class="num">${o.avg_min == null ? '—' : dur(o.avg_min)}</td><td class="num">${o.max_min == null ? '—' : dur(o.max_min)}</td></tr>`).join('')}</table></div>` : ''}`;
   $('#pf', el).onchange = (e) => { P.from = e.target.value; drawPerf(el); };
   $('#pt', el).onchange = (e) => { P.to = e.target.value; drawPerf(el); };
   $('#pa', el).onchange = (e) => { P.area = e.target.value; drawPerf(el); };
@@ -114,8 +119,8 @@ export async function drawProofs(el) {
 }
 
 // ---------------- settings (Admin) ----------------
-const TKEYS = [['check', 'Purchase check (after it comes in)'], ['inform', 'Tell customer about a short'], ['order', 'Order from distributor'],
-  ['assign', 'Assign pickup'], ['pickup', 'Pilot picks up'], ['arrival', 'Warehouse check (after pickup)'], ['call', 'Call customer (after ready)'],
+const TKEYS = [['order', 'Place order (after it comes in)'], ['inform', 'Tell customer about a short'],
+  ['pickup', 'Picked up / delivered (after order)'], ['arrival', 'Warehouse check (after pickup)'], ['call', 'Call customer (after ready)'],
   ['dispatch', 'Hand to pickers (after call)'], ['not_billed', 'Flag "not billed in Rio" after hand-over']];
 export async function drawSettings(el) {
   const s = ops.settings, t = s.targets || {}, ph = s.store_phone || {};

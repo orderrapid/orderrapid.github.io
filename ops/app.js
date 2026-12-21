@@ -3,7 +3,8 @@
 import { sb, configured, state } from '../js/db.js';
 import { esc, $, $$, toast } from '../js/ui.js';
 import { ops, bootstrap, role, isOffice, isBoss, areaName, cleanOldFiles } from './lib.js';
-import { drawBoard } from './board.js';
+import { drawBoard, drawShortScreen } from './board.js';
+import { drawPlace } from './place.js';
 import { drawPilot, drawStore } from './field.js';
 import { drawUpload, drawPerf, drawProofs, drawSettings } from './admin.js';
 
@@ -12,6 +13,8 @@ const ROLE = { admin: 'Admin', manager: 'Manager', purchase: 'Purchase', pilot: 
 
 // screens: [key, label, icon, roles, draw]
 const SCREENS = [
+  ['place', 'Place order', '🛒', ['admin', 'manager', 'purchase'], drawPlace],
+  ['short', 'Short', '⚠', ['admin', 'manager', 'purchase'], drawShortScreen],
   ['board', 'Board', '▦', ['admin', 'manager', 'purchase'], drawBoard],
   ['pickups', 'Pickups', '🛵', ['admin', 'manager', 'purchase', 'pilot'], drawPilot],
   ['store', 'Store', '✔', ['admin', 'manager', 'purchase', 'store'], drawStore],
@@ -85,7 +88,7 @@ function shell() {
       </div>
     </header>
     <main id="page" class="opage"></main>
-    <nav class="obottom">${s.slice(0, 5).map(([k, l, ic]) => `<a href="#/${k}" data-k="${k}"><i>${ic}</i>${l}</a>`).join('')}</nav>`;
+    <nav class="obottom">${s.filter((x) => x[0] !== 'upload' || role() === 'store').slice(0, 5).map(([k, l, ic]) => `<a href="#/${k}" data-k="${k}"><i>${ic}</i>${l}</a>`).join('')}</nav>`;
   $('#out').onclick = () => sb.auth.signOut();
 }
 
@@ -93,7 +96,7 @@ let current = null;
 async function route() {
   if (!ops.me || !$('#page')) return;
   const s = mine();
-  const def = role() === 'pilot' ? 'pickups' : role() === 'store' ? 'store' : 'board';
+  const def = role() === 'pilot' ? 'pickups' : role() === 'store' ? 'store' : 'place';
   const key = location.hash.replace(/^#\/?/, '').split('?')[0] || def;
   const scr = s.find((x) => x[0] === key) || s.find((x) => x[0] === def) || s[0];
   $$('.onav a, .obottom a').forEach((a) => a.classList.toggle('on', a.dataset.k === scr[0]));
