@@ -44,6 +44,7 @@ export const minsSince = (ts) => (ts ? (Date.now() - Date.parse(ts)) / 60000 : 0
 export function lateBy(l) {
   const w = waitInfo(l);
   if (!w.key || !w.from) return 0;
+  if (Date.parse(w.from) > Date.now()) return 0;   // morning pickup not started yet
   return Math.max(0, minsSince(w.from) - target(w.key));
 }
 export function dur(min) {
@@ -71,6 +72,8 @@ export function promise(l) {
 export function attention(l) {
   const out = [];
   if (l.problem) out.push(l.problem === 'pickup short' ? `Pickup short${l.pickup_short ? ` (${fmtNum(l.pickup_short)})` : ''}` : `Problem: ${l.problem}`);
+  if (l.status === 'open' && l.stage === 5 && l.pickup_id && !l.pilot_id && !l.porter) out.push(`No delivery boy — reassign${l.give_back_reason ? ` (${l.give_back_reason})` : ''}`);
+  if (l.status === 'open' && l.handover_refused) out.push(`Hand-over: ${l.handover_refused}`);
   if (!l.in_rio && ['open', 'short'].includes(l.status) && l.stage < 10) out.push('Gone from Rio — check');
   if (l.stage === 10 && l.in_rio && minsSince(l.dispatched_at) > target('not_billed')) out.push('Handed over but not billed in Rio');
   if (l.status === 'short' && l.informed_at && l.customer_reply === 'no_reply') out.push('No reply — call again');

@@ -107,3 +107,8 @@ label.check { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
 .pkhead .caret { font-size: 1.2rem; color: var(--muted); }
 .pkbody { padding: 0 12px 12px; }
 .newpk { font-weight: 600; }
+.carry { border-color: var(--good); }
+.carry .oline { cursor: pointer; }
+.carry .hc { width: 20px; height: 20px; flex: none; }
+.incoming { border: 2px solid var(--warn); }
+.incoming .row .btn { flex: 1; }

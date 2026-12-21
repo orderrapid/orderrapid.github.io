@@ -2,6 +2,7 @@
 // The board uses the same pieces for the office team.
 import { esc, $, $$, toast, confirmBox, fmtNum } from '../js/ui.js';
 import { sb, check } from '../js/db.js';
+import { notifyOrders } from './notify.js';
 import { ops, role, isOffice, areaName, distName, byOrder, waitInfo, lateBy, minsSince, dur, hm, promise, attention,
   telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target } from './lib.js';
 
@@ -95,7 +96,7 @@ export function storeList(el, lines, mode, reload) {
       <button class="btn primary wide" data-a="dispatch" data-ids="${ids}">Handed to picker team</button>`;
     if (mode === 'wait') foot = `<p class="muted small">Waiting for: ${esc([...new Set(lines.filter((x) => x.order_no === o.order_no && x.warehouse_id === o.warehouse_id && x.stage < 7 && ['open', 'short'].includes(x.status)).map((x) => `${x.item_name} (${waitInfo(x).label})`))].join(', ') || '—')}</p>`;
     if (mode === 'handed') foot = `<p class="muted small">Handed ${hm(o.lines[0].dispatched_at)} by ${esc(o.lines[0].dispatched_by || '')}${o.lines[0].in_rio ? '' : ' · billed'}</p>`;
-    const right = (l) => (mode === 'wh' ? `<span class="muted small">${esc(l.dist_name || '')}${l.delivery === 'direct' ? ' · <span class="chip">Distributor direct</span>' : ` · got ${fmtNum(l.picked_qty ?? l.qty)}`}${l.invoice_no ? ` · Inv ${esc(l.invoice_no)}` : ''}${l.arr_no ? ` · ${esc(l.arr_no)}` : ''}</span>` : '');
+    const right = (l) => (mode === 'wh' ? `<span class="muted small">${esc(l.dist_name || '')}${l.delivery === 'direct' ? ' · <span class="chip">Distributor direct</span>' : ` · got ${fmtNum(l.picked_qty ?? l.qty)}${l.carrier_name ? ` · brought by ${esc(l.carrier_name)}${l.pk_picked_by && l.pk_picked_by !== l.carrier_name ? ` (picked by ${esc(l.pk_picked_by)})` : ''}` : ''}`}${l.invoice_no ? ` · Inv ${esc(l.invoice_no)}` : ''}${l.arr_no ? ` · ${esc(l.arr_no)}` : ''}</span>` : '');
     return `<div class="ocard">${orderHead(o, timeChip(o.lines[0]))}${o.lines.map((l) => lineRow(l, right(l))).join('')}<div class="ofoot">${foot}</div></div>`;
   }).join('');
   const go = async (fn, args, msg) => { try { await call(fn, args); if (msg) toast(msg); reload(); } catch (e) { toast(e.message, 'error'); } };
@@ -136,45 +137,124 @@ export function storeList(el, lines, mode, reload) {
   wireMore(el, lines, reload);
 }
 
-// ---------- pilot: pickups (one short line per arrangement no; tap to open) ----------
+// ---------- pickups (one short line per arrangement no; tap to open) ----------
 const openPk = new Set();
+const GIVE_BACK = ['Not on duty', 'Urgent leave', 'Distributor closed', 'Other'];
+const pkChip = (l0) => {
+  if (l0.pick_from && Date.parse(l0.pick_from) > Date.now()) return `<span class="chip">Morning · from ${hm(l0.pick_from)}</span>`;
+  const late = lateBy(l0), m = minsSince(l0.assigned_at);
+  return `<span class="chip ${late > 0 ? 'bad' : m < 15 ? 'warn' : 'ok'}">${late > 0 ? `Late ${dur(late)}` : m < 15 ? 'New' : dur(m)}</span>`;
+};
+const groupBy = (ls, k) => { const m = new Map(); ls.forEach((l) => { if (!m.has(l[k])) m.set(l[k], []); m.get(l[k]).push(l); }); return m; };
+const pilotOpts = (except) => ops.pilots.filter((p) => String(p.id) !== String(except || '')).map((p) => opt(p.id, `${p.name}${p.area ? ` (${areaName(p.area)})` : ''}`)).join('');
+
+function modal(html) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<div class="modal">${html}</div>`;
+  document.body.appendChild(wrap);
+  return wrap;
+}
+
+// "to pick up" list — office (all, with change / reassign) or one delivery boy (his own, with give back)
 export function pickupList(el, lines, reload, { office = false } = {}) {
-  const sel = lines.filter((l) => l.status === 'open' && l.stage === 5 && l.pickup_id);
-  if (!sel.length) { el.innerHTML = `<p class="empty">${office ? 'No pickups out right now.' : 'No pickups for you right now.'}</p>`; return; }
-  const groups = new Map();
-  sel.forEach((l) => { if (!groups.has(l.pickup_id)) groups.set(l.pickup_id, []); groups.get(l.pickup_id).push(l); });
-  const pk = [...groups.entries()].sort((a, b) => Date.parse(a[1][0].assigned_at) - Date.parse(b[1][0].assigned_at));
+  const sel = lines.filter((l) => l.status === 'open' && l.stage === 5 && l.pickup_id && (office || String(l.pilot_id) === String(ops.me.id)));
+  if (!sel.length) { el.innerHTML = `<p class="empty">${office ? 'No pickups waiting.' : 'Nothing to pick up right now.'}</p>`; return; }
+  const groups = groupBy(sel, 'pickup_id');
+  const nobody = (l0) => !l0.pilot_id && !l0.porter;
+  const pk = [...groups.entries()].sort((a, b) => (nobody(b[1][0]) - nobody(a[1][0])) || (Date.parse(a[1][0].assigned_at) - Date.parse(b[1][0].assigned_at)));
   el.innerHTML = pk.map(([id, ls]) => {
-    const l0 = ls[0], late = lateBy(l0), open = openPk.has(id);
-    const chip = `<span class="chip ${late > 0 ? 'bad' : minsSince(l0.assigned_at) < 15 ? 'warn' : 'ok'}">${late > 0 ? `Late ${dur(late)}` : minsSince(l0.assigned_at) < 15 ? 'New' : dur(minsSince(l0.assigned_at))}</span>`;
-    return `<div class="pkrow ${late > 0 ? 'late' : ''} ${open ? 'open' : ''}" data-id="${id}">
+    const l0 = ls[0], open = openPk.has(id), none = nobody(l0);
+    const who = none ? `<span class="chip bad">No delivery boy — reassign</span>` : esc(l0.pilot_name || (l0.porter ? `Porter: ${l0.porter}` : ''));
+    return `<div class="pkrow ${lateBy(l0) > 0 || none ? 'late' : ''} ${open ? 'open' : ''}">
       <div class="pkhead" data-tog="${id}"><b>${esc(l0.arr_no || `Pickup ${id}`)}</b>
-        <span class="muted small">${esc(l0.dist_name || distName(l0.distributor_id) || '')} · ${ls.length} med${ls.length > 1 ? 's' : ''}${office ? ` · ${esc(l0.pilot_name || (l0.porter ? `Porter: ${l0.porter}` : ''))}` : ''}</span>
-        ${chip}<span class="caret">${open ? '▾' : '›'}</span></div>
+        <span class="muted small">${esc(l0.dist_name || distName(l0.distributor_id) || '')} · ${ls.length} med${ls.length > 1 ? 's' : ''}${office ? ` · ${who}` : ''}</span>
+        ${pkChip(l0)}<span class="caret">${open ? '▾' : '›'}</span></div>
+      ${office && none ? `<div class="muted small" style="padding:0 12px 8px">Given back by ${esc(l0.given_back_by || '')} ${hm(l0.given_back_at)}${l0.give_back_reason ? ` — ${esc(l0.give_back_reason)}` : ''}</div>` : ''}
       ${open ? `<div class="pkbody"><div class="muted small">${l0.invoice_no ? `Invoice <b>${esc(l0.invoice_no)}</b> · ` : ''}for ${esc(areaName(l0.warehouse_id))} · given ${hm(l0.assigned_at)}</div>
         ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)}</span>`)).join('')}
-        <div class="ofoot row">${office ? `<button class="btn" data-re="${id}">Change pilot</button>` : ''}<button class="btn primary" data-pk="${id}">Picked up</button></div></div>` : ''}
+        ${office && (l0.pk_log || []).length ? `<div class="muted small">${l0.pk_log.map((g) => `${hm(g.at)} ${esc(g.action)}${g.from ? ` from ${esc(g.from)}` : ''}${g.to ? ` to ${esc(g.to)}` : ''}${g.note ? ` (${esc(g.note)})` : ''} — ${esc(g.by || '')}`).join('<br>')}</div>` : ''}
+        <div class="ofoot row wrap">${office ? `<button class="btn" data-re="${id}">${none ? 'Reassign' : 'Change delivery boy'}</button>`
+          : `<button class="btn" data-gb="${id}">Can't pick up — give back</button>`}
+          ${none ? '' : `<button class="btn primary" data-pk="${id}">Picked up</button>`}</div></div>` : ''}
     </div>`;
   }).join('');
   $$('[data-tog]', el).forEach((h) => (h.onclick = () => { const id = Number(h.dataset.tog); openPk.has(id) ? openPk.delete(id) : openPk.add(id); pickupList(el, lines, reload, { office }); }));
   $$('[data-pk]', el).forEach((b) => (b.onclick = () => pickedDialog(groups.get(Number(b.dataset.pk)), Number(b.dataset.pk), reload)));
-  $$('[data-re]', el).forEach((b) => (b.onclick = async () => {
-    const wrap = document.createElement('div');
-    wrap.className = 'modal-wrap';
-    wrap.innerHTML = `<div class="modal"><h3>Change pilot</h3>
-      <label class="field"><span>Pilot</span><select id="rp"><option value="">— Porter —</option>${ops.pilots.map((p) => opt(p.id, p.name)).join('')}</select></label>
-      <label class="field"><span>Or porter (name / booking)</span><input id="rq"></label>
-      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save</button></div></div>`;
-    document.body.appendChild(wrap);
-    wrap.onclick = async (ev) => {
+  $$('[data-gb]', el).forEach((b) => (b.onclick = () => {
+    const w = modal(`<h3>Can't pick up?</h3><p class="small">It goes back to the manager to give to someone else.</p>
+      <label class="field"><span>Reason</span><select id="gr"><option value="">Choose…</option>${GIVE_BACK.map((r) => opt(r, r)).join('')}</select></label>
+      <label class="field"><span>Note (optional)</span><input id="gn"></label>
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Give back</button></div>`);
+    w.onclick = async (ev) => {
       const x = ev.target.closest('[data-x]')?.dataset.x;
-      if (ev.target === wrap || x === 'no') return wrap.remove();
+      if (ev.target === w || x === 'no') return w.remove();
       if (x !== 'yes') return;
-      try { await call('ops_reassign', { p_pickup: Number(b.dataset.re), p_pilot: $('#rp', wrap).value || null, p_porter: $('#rq', wrap).value }); wrap.remove(); reload(); }
+      const r = $('#gr', w).value; if (!r) return toast('Choose the reason', 'error');
+      try { await call('ops_give_back', { p_pickup: Number(b.dataset.gb), p_reason: r + ($('#gn', w).value.trim() ? ` — ${$('#gn', w).value.trim()}` : '') }); w.remove(); toast('Given back to the manager'); reload(); }
       catch (err) { toast(err.message, 'error'); }
     };
   }));
+  $$('[data-re]', el).forEach((b) => (b.onclick = () => {
+    const pid = Number(b.dataset.re), l0 = groups.get(pid)[0];
+    const w = modal(`<h3>${esc(l0.arr_no || '')} — delivery boy</h3>
+      <label class="field"><span>Delivery boy</span><select id="rp"><option value="">— Porter —</option>${pilotOpts(l0.pilot_id)}</select></label>
+      <label class="field"><span>Or porter (name / booking)</span><input id="rq"></label>
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save</button></div>`);
+    w.onclick = async (ev) => {
+      const x = ev.target.closest('[data-x]')?.dataset.x;
+      if (ev.target === w || x === 'no') return w.remove();
+      if (x !== 'yes') return;
+      try {
+        const r = await call('ops_reassign', { p_pickup: pid, p_pilot: $('#rp', w).value || null, p_porter: $('#rq', w).value });
+        w.remove(); reload();
+        if (r?.order_id) notifyOrders([r.order_id], { moved: true });
+      } catch (err) { toast(err.message, 'error'); }
+    };
+  }));
   wireMore(el, lines, reload);
+}
+
+// medicines picked up and being carried to the warehouse (stage 6, not yet checked)
+function carryList(el, lines, reload, { office = false } = {}) {
+  const sel = lines.filter((l) => l.status === 'open' && l.stage === 6 && l.pickup_id && l.carrier_id && (office || String(l.carrier_id) === String(ops.me.id)));
+  if (!sel.length) { el.innerHTML = `<p class="muted small">${office ? 'Nobody is carrying medicines right now.' : 'You are not carrying anything.'}</p>`; return; }
+  const groups = groupBy(sel, 'pickup_id');
+  const byCarrier = groupBy([...groups.values()].map((ls) => ls[0]), 'carrier_id');
+  el.innerHTML = [...byCarrier.entries()].map(([cid, firsts]) => `<div class="ocard carry">
+      ${office ? `<div class="ohead"><b>${esc(firsts[0].carrier_name || '')}</b><span class="muted small">carrying ${firsts.length} pickup(s)</span></div>` : ''}
+      ${firsts.map((l0) => `<label class="oline"><input type="checkbox" class="hc" value="${l0.pickup_id}" ${l0.handover_to ? 'disabled' : 'checked'}>
+        <div class="oname"><b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')} · ${groups.get(l0.pickup_id).length} med(s) · picked ${hm(l0.pk_picked_at)}${l0.pk_picked_by && l0.pk_picked_by !== l0.carrier_name ? ` by ${esc(l0.pk_picked_by)}` : ''}</span>
+          ${l0.handover_to ? `<div class="chip warn small">Waiting for ${esc(l0.handover_name)} to accept</div> <button class="btn ghost small" data-hx="${l0.pickup_id}">Cancel</button>` : ''}
+          ${l0.handover_refused ? `<div class="chip bad small">${esc(l0.handover_refused)}</div>` : ''}</div></label>`).join('')}
+      <div class="ofoot row wrap"><select class="hto"><option value="">Hand over to…</option>${pilotOpts(cid)}</select>
+        <button class="btn primary" data-ho="${cid}">🤝 Hand over ticked</button></div></div>`).join('');
+  $$('[data-ho]', el).forEach((b) => (b.onclick = async () => {
+    const card = b.closest('.ocard'), to = $('.hto', card).value;
+    const ids = $$('.hc:checked', card).map((c) => Number(c.value));
+    if (!to) return toast('Choose the delivery boy', 'error');
+    if (!ids.length) return toast('Tick the pickups to hand over', 'error');
+    try { await call('ops_handover', { p_pickups: ids, p_to: to }); toast('Asked — they must tap "Received"'); reload(); }
+    catch (e) { toast(e.message, 'error'); }
+  }));
+  $$('[data-hx]', el).forEach((b) => (b.onclick = async (e) => { e.preventDefault(); try { await call('ops_handover_cancel', { p_pickups: [Number(b.dataset.hx)] }); reload(); } catch (err) { toast(err.message, 'error'); } }));
+}
+
+// someone is handing me medicines → Received / Not received
+function incomingList(el, lines, reload) {
+  const sel = lines.filter((l) => l.status === 'open' && l.stage === 6 && l.handover_to && String(l.handover_to) === String(ops.me.id));
+  if (!sel.length) { el.innerHTML = ''; return; }
+  const groups = groupBy(sel, 'pickup_id');
+  const byFrom = groupBy([...groups.values()].map((ls) => ls[0]), 'carrier_id');
+  el.innerHTML = [...byFrom.values()].map((firsts) => {
+    const ids = firsts.map((l) => l.pickup_id).join(','), meds = firsts.reduce((t, l) => t + groups.get(l.pickup_id).length, 0);
+    return `<div class="note warn incoming">🔔 <b>${esc(firsts[0].carrier_name || 'Someone')} is handing you ${firsts.length} pickup(s)</b>
+      <div class="small">${firsts.map((l) => esc(l.arr_no || '')).join(' · ')} — ${meds} medicine(s) → ${esc(areaName(firsts[0].warehouse_id))} warehouse${firsts[0].handover_by && firsts[0].handover_by !== firsts[0].carrier_name ? ` (asked by ${esc(firsts[0].handover_by)})` : ''}</div>
+      <div class="row" style="margin-top:6px"><button class="btn" data-hn="${ids}">Not received</button><button class="btn primary" data-hy="${ids}">✔ Received</button></div></div>`;
+  }).join('');
+  const ans = async (ids, ok) => { try { await call('ops_handover_answer', { p_pickups: ids.split(',').map(Number), p_ok: ok }); toast(ok ? 'Received — take them to the warehouse' : 'Saved — they stay with the sender'); reload(); } catch (e) { toast(e.message, 'error'); } };
+  $$('[data-hy]', el).forEach((b) => (b.onclick = () => ans(b.dataset.hy, true)));
+  $$('[data-hn]', el).forEach((b) => (b.onclick = () => ans(b.dataset.hn, false)));
 }
 
 function pickedDialog(ls, pickupId, reload) {
@@ -213,28 +293,47 @@ function ring() {
   try { navigator.vibrate?.([300, 120, 300]); } catch { /* no vibration */ }
 }
 const seenKey = () => `rio-seen-pickups-${ops.me.id}`;
+const movers = (lines) => {
+  const m = new Map();
+  lines.filter((l) => l.status === 'open' && l.stage === 5 && l.pilot_id && !l.pk_picked_at).forEach((l) => m.set(String(l.pilot_id), l.pilot_name));
+  return [...m.entries()];
+};
 export async function drawPilot(el) {
   const lines = await loadBoard(null, 0);
-  // new pickups since last look → ring + banner (only for the delivery boy himself)
-  const mine = [...new Set(lines.filter((l) => l.status === 'open' && l.stage === 5 && l.pickup_id).map((l) => l.pickup_id))];
-  let seen = null; try { seen = JSON.parse(localStorage.getItem(seenKey()) || 'null'); } catch { seen = null; }
-  const fresh = seen ? mine.filter((id) => !seen.includes(id)) : [];
-  try { localStorage.setItem(seenKey(), JSON.stringify(mine)); } catch { /* ignore */ }
   const office = isOffice();
+  // new pickups / hand-overs since last look → ring + banner (delivery boy only)
+  const keys = [...new Set(lines.filter((l) => l.status === 'open' && ((l.stage === 5 && String(l.pilot_id) === String(ops.me.id)) || (l.stage === 6 && String(l.handover_to) === String(ops.me.id))))
+    .map((l) => (l.stage === 5 ? `p${l.pickup_id}` : `h${l.pickup_id}`)))];
+  let seen = null; try { seen = JSON.parse(localStorage.getItem(seenKey()) || 'null'); } catch { seen = null; }
+  const fresh = seen ? keys.filter((k) => !seen.includes(k)) : [];
+  try { localStorage.setItem(seenKey(), JSON.stringify(keys)); } catch { /* ignore */ }
   const done = lines.filter((l) => l.picked_at && new Date(l.picked_at).toDateString() === new Date().toDateString());
-  el.innerHTML = `<div class="ohdr"><h2>${office ? 'Pickups out' : 'My pickups'}</h2><button class="btn ghost small" id="rf">Refresh</button></div>
-    <div id="pl"></div>
+  const mv = office ? movers(lines) : [];
+  el.innerHTML = `<div class="ohdr"><h2>${office ? 'Pickups' : 'My pickups'}</h2><button class="btn ghost small" id="rf">Refresh</button></div>
+    ${office && mv.length ? `<div class="calling"><b>Move all of</b><select id="mf">${mv.map(([id, n]) => opt(id, n)).join('')}</select><b>to</b>
+      <select id="mt"><option value="">Choose…</option>${pilotOpts('')}</select><button class="btn" id="mgo">Move + WhatsApp</button></div>` : ''}
+    <div id="inc"></div>
+    <h3 class="sub">To pick up</h3><div id="pl"></div>
+    <h3 class="sub">Carrying to warehouse</h3><div id="cl"></div>
     <h3 class="sub">Picked up today (${new Set(done.map((l) => l.pickup_id ?? l.id)).size})</h3>
-    <div class="muted small">${done.map((l) => `${esc(l.item_name)} ×${fmtNum(l.picked_qty)} · ${hm(l.picked_at)}`).join('<br>') || '—'}</div>`;
-  $('#rf', el).onclick = () => drawPilot(el);
+    <div class="muted small">${done.map((l) => `${esc(l.arr_no || '')} ${esc(l.item_name)} ×${fmtNum(l.picked_qty)} · ${hm(l.picked_at)}`).join('<br>') || '—'}</div>`;
+  const reload = () => drawPilot(el);
+  $('#rf', el).onclick = reload;
   if (fresh.length && !office) {
-    const f = lines.filter((l) => fresh.includes(l.pickup_id));
-    const names = [...new Set(f.map((l) => `${l.arr_no || ''} · ${l.dist_name || ''}`))];
-    $('#pl', el).insertAdjacentHTML('beforebegin', `<div class="note warn newpk">🔔 New pickup: ${names.map(esc).join(', ')}</div>`);
-    fresh.forEach((id) => openPk.add(id));
+    const names = [...new Set(lines.filter((l) => fresh.includes(`p${l.pickup_id}`)).map((l) => `${l.arr_no || ''} · ${l.dist_name || ''}`))];
+    if (names.length) $('#inc', el).insertAdjacentHTML('beforebegin', `<div class="note warn newpk">🔔 New pickup: ${names.map(esc).join(', ')}</div>`);
+    fresh.filter((k) => k[0] === 'p').forEach((k) => openPk.add(Number(k.slice(1))));
     ring();
   }
-  pickupList($('#pl', el), lines, () => drawPilot(el), { office });
+  if (!office) incomingList($('#inc', el), lines, reload);
+  pickupList($('#pl', el), lines, reload, { office });
+  carryList($('#cl', el), lines, reload, { office });
+  if ($('#mgo', el)) $('#mgo', el).onclick = async () => {
+    const from = $('#mf', el).value, to = $('#mt', el).value;
+    if (!to) return toast('Choose who gets them', 'error');
+    try { const r = await call('ops_move_all', { p_from: from, p_to: to }); toast(`${r.moved} pickup(s) moved`); await drawPilot(el); if (r.orders?.length) notifyOrders(r.orders, { moved: true }); }
+    catch (e) { toast(e.message, 'error'); }
+  };
   clearInterval(pilotPoll);
   if (!office) pilotPoll = setInterval(() => {
     if (!el.isConnected) return clearInterval(pilotPoll);

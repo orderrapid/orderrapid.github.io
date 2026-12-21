@@ -2,8 +2,9 @@
 import { esc, $, $$, toast, fmtNum, confirmBox } from '../js/ui.js';
 import { ops, areaName, call, opt, VIA, hm, dur, minsSince, promise, lateBy, attention, waLink } from './lib.js';
 import { loadBoard } from './field.js';
+import { notifyOrders } from './notify.js';
 
-const S = { area: '', odate: '', sdate: '', via: 'call', dist: '', started: null, tick: new Map(), deliv: 'pilot', pilot: '', porter: '', invoice: '', openRow: null };
+const S = { when: new Date().getHours() >= 20 || new Date().getHours() < 7 ? 'morning' : 'now', area: '', odate: '', sdate: '', via: 'call', dist: '', started: null, tick: new Map(), deliv: 'pilot', pilot: '', porter: '', invoice: '', openRow: null };
 let others = {};            // line id → name of who else is ticking it
 let lines = [], timer = null, poll = null;
 
@@ -74,14 +75,16 @@ export async function drawPlace(el) {
           <option value="porter" ${S.deliv === 'porter' ? 'selected' : ''}>Porter</option>
           <option value="direct" ${S.deliv === 'direct' ? 'selected' : ''}>Distributor delivers directly</option></select></label>
         ${S.deliv === 'porter' ? `<label class="field"><span>Porter name / booking</span><input id="pp" value="${esc(S.porter)}"></label>` : ''}
+        ${S.deliv !== 'direct' ? `<label class="field"><span>Pick up</span><select id="pm">${opt('now', 'Now', S.when)}${opt('morning', 'Tomorrow morning (from 9 am)', S.when)}</select></label>` : ''}
         <button class="btn primary" id="pgo" ${ticked.length ? '' : 'disabled'}>Place order</button>
       </div></div>` : ''}
     <h3 class="sub">Placed today (${placed.length})</h3>
-    ${placed.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Arrangement no</th><th>Distributor</th><th>Area</th><th>Invoice / Order ID</th><th class="num">Meds</th><th>Started</th><th>Placed</th><th>Took</th><th>By</th><th>Delivery</th></tr>
+    ${placed.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Arrangement no</th><th>Distributor</th><th>Area</th><th>Invoice / Order ID</th><th class="num">Meds</th><th>Started</th><th>Placed</th><th>Took</th><th>By</th><th>Delivery</th><th></th></tr>
       ${placed.map((o) => `<tr class="prow" data-o="${o.id}"><td><b>${esc(o.arr_no || '')}</b></td><td>${esc(o.distributor || '')}</td><td>${esc(areaName(o.warehouse_id))}</td><td>${esc(o.invoice_no || '—')}</td><td class="num">${o.lines}</td>
         <td>${hm(o.started_at)}</td><td>${hm(o.placed_at)}</td><td>${o.started_at ? dur((Date.parse(o.placed_at) - Date.parse(o.started_at)) / 60000) : ''}</td><td>${esc(o.by_name || '')}</td>
-        <td>${o.delivery === 'direct' ? 'Distributor direct' : o.delivery === 'porter' ? `Porter: ${esc(o.porter || '')}` : esc(o.pilot || '')}</td></tr>
-        ${S.openRow === o.id ? `<tr><td colspan="10" class="small">${(o.items || []).map((i) => `${esc(i.order_no)} · ${esc(i.customer || '')} · ${esc(i.item)} ×${fmtNum(i.qty)}`).join('<br>')}</td></tr>` : ''}`).join('')}</table></div>`
+        <td>${o.delivery === 'direct' ? 'Distributor direct' : o.delivery === 'porter' ? `Porter: ${esc(o.porter || '')}` : esc(o.pilot || '')}</td>
+        <td>${o.delivery === 'direct' ? '' : `<button class="btn ghost small" data-wa="${o.id}">${o.delivery === 'pilot' ? '💬 WhatsApp' : 'Copy message'}</button>`}</td></tr>
+        ${S.openRow === o.id ? `<tr><td colspan="11" class="small">${(o.items || []).map((i) => `${esc(i.order_no)} · ${esc(i.customer || '')} · ${esc(i.item)} ×${fmtNum(i.qty)}`).join('<br>')}</td></tr>` : ''}`).join('')}</table></div>`
       : '<p class="muted small">No distributor orders placed yet today.</p>'}`;
 
   const redraw = () => drawPlace(el);
@@ -117,11 +120,13 @@ export async function drawPlace(el) {
   if ($('#pi', el)) $('#pi', el).oninput = (e) => { S.invoice = e.target.value; };
   if ($('#pv', el)) $('#pv', el).onchange = (e) => { S.via = e.target.value; };
   if ($('#pp', el)) $('#pp', el).oninput = (e) => { S.porter = e.target.value; };
+  if ($('#pm', el)) $('#pm', el).onchange = (e) => { S.when = e.target.value; };
   if ($('#pd', el)) $('#pd', el).onchange = (e) => {
     const v = e.target.value;
     if (v.startsWith('p:')) { S.deliv = 'pilot'; S.pilot = v.slice(2); } else S.deliv = v;
     redraw();
   };
+  $$('[data-wa]', el).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); notifyOrders([Number(b.dataset.wa)], { again: true }); }));
   $$('.prow', el).forEach((r) => (r.onclick = () => { S.openRow = S.openRow === Number(r.dataset.o) ? null : Number(r.dataset.o); redraw(); }));
   if ($('#mshort', el)) $('#mshort', el).onclick = async () => {
     const ids = [...S.tick.keys()].filter((id) => shown.some((l) => l.id === id));
@@ -138,6 +143,7 @@ export async function drawPlace(el) {
     if (S.deliv === 'pilot' && !S.pilot) return toast('Choose the delivery boy', 'error');
     if (S.deliv === 'porter' && !S.porter.trim()) return toast('Type the porter name / booking', 'error');
     $('#pgo', el).disabled = true;
+    const morning = S.deliv !== 'direct' && S.when === 'morning';
     try {
       const r = await call('ops_place', { p_warehouse_id: Number(S.area), p_distributor_id: d.id, p_started: S.started, p_invoice: S.invoice,
         p_via: S.via, p_delivery: S.deliv, p_pilot: S.deliv === 'pilot' ? S.pilot : null, p_porter: S.porter, p_lines: pick });
@@ -151,7 +157,8 @@ export async function drawPlace(el) {
       }
       S.tick.clear(); S.invoice = ''; S.porter = ''; S.dist = ''; S.started = null;
       redraw();
-      notifyDialog(r.order_id);
+      if (morning) { try { await call('ops_set_morning', { p_order: r.order_id }); } catch (e) { toast(e.message, 'error'); } }
+      notifyOrders([r.order_id], { morning });
     } catch (e) { toast(e.message, 'error'); $('#pgo', el).disabled = false; }
   };
   // live timer + who else is ticking (every 20 s)
@@ -171,29 +178,3 @@ function releaseAll() {
   S.tick.clear();
 }
 
-// after placing: tell the delivery boy (WhatsApp) or copy the message for the porter
-async function notifyDialog(id) {
-  let o;
-  try { o = await call('ops_order_info', { p_id: id }); } catch { o = null; }
-  if (!o) { toast('Order placed'); return; }
-  const items = (o.items || []).map((i) => `• ${i.item}${i.pack ? ` (${i.pack})` : ''} × ${fmtNum(i.qty)}`).join('\n');
-  const msg = `🛵 New pickup ${o.arr_no}\n${o.distributor || ''}${o.invoice_no ? ` (Inv ${o.invoice_no})` : ''}\nFor: ${areaName(o.warehouse_id)}\n${items}\n\nOpen Rio Purchase App → Pickups`;
-  if (o.delivery === 'direct') { toast(`Placed: ${o.arr_no} — ${o.distributor} will deliver`); return; }
-  const who = o.delivery === 'pilot' ? o.pilot : `Porter ${o.porter || ''}`;
-  const wrap = document.createElement('div');
-  wrap.className = 'modal-wrap';
-  wrap.innerHTML = `<div class="modal"><h3>✅ Placed: ${esc(o.arr_no)}</h3>
-    <p class="small">${esc(o.distributor || '')} · ${(o.items || []).length} medicine(s) · ${esc(who || '')}${o.pilot_mobile ? ` (${esc(o.pilot_mobile)})` : ''}</p>
-    <div class="msg">${esc(msg)}</div>
-    ${o.delivery === 'pilot' && !o.pilot_mobile ? `<p class="note warn small">${esc(o.pilot || 'This delivery boy')} has no mobile number yet — Admin can add it in the purchase app → Users. You can copy the message for now.</p>` : ''}
-    <div class="row wrap">
-      ${o.delivery === 'pilot' && o.pilot_mobile ? `<a class="btn primary" target="_blank" rel="noopener" href="${waLink(o.pilot_mobile, msg)}" data-x="sent">💬 Send to ${esc(o.pilot)} on WhatsApp</a>` : ''}
-      <button class="btn" data-x="copy">Copy message</button><button class="btn ghost" data-x="no">Close</button></div></div>`;
-  document.body.appendChild(wrap);
-  wrap.onclick = async (e) => {
-    const x = e.target.closest('[data-x]')?.dataset.x;
-    if (e.target === wrap || x === 'no') return wrap.remove();
-    if (x === 'copy') { try { await navigator.clipboard.writeText(msg); toast('Message copied'); } catch { toast('Could not copy — select the text and copy', 'error'); } }
-    if (x === 'sent') setTimeout(() => wrap.remove(), 300);
-  };
-}
