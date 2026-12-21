@@ -95,7 +95,7 @@ export function storeList(el, lines, mode, reload) {
       <button class="btn primary wide" data-a="dispatch" data-ids="${ids}">Handed to picker team</button>`;
     if (mode === 'wait') foot = `<p class="muted small">Waiting for: ${esc([...new Set(lines.filter((x) => x.order_no === o.order_no && x.warehouse_id === o.warehouse_id && x.stage < 7 && ['open', 'short'].includes(x.status)).map((x) => `${x.item_name} (${waitInfo(x).label})`))].join(', ') || '—')}</p>`;
     if (mode === 'handed') foot = `<p class="muted small">Handed ${hm(o.lines[0].dispatched_at)} by ${esc(o.lines[0].dispatched_by || '')}${o.lines[0].in_rio ? '' : ' · billed'}</p>`;
-    const right = (l) => (mode === 'wh' ? `<span class="muted small">${esc(l.dist_name || '')}${l.delivery === 'direct' ? ' · <span class="chip">Distributor direct</span>' : ` · got ${fmtNum(l.picked_qty ?? l.qty)}`}${l.invoice_no ? ` · Inv ${esc(l.invoice_no)}` : ''}</span>` : '');
+    const right = (l) => (mode === 'wh' ? `<span class="muted small">${esc(l.dist_name || '')}${l.delivery === 'direct' ? ' · <span class="chip">Distributor direct</span>' : ` · got ${fmtNum(l.picked_qty ?? l.qty)}`}${l.invoice_no ? ` · Inv ${esc(l.invoice_no)}` : ''}${l.arr_no ? ` · ${esc(l.arr_no)}` : ''}</span>` : '');
     return `<div class="ocard">${orderHead(o, timeChip(o.lines[0]))}${o.lines.map((l) => lineRow(l, right(l))).join('')}<div class="ofoot">${foot}</div></div>`;
   }).join('');
   const go = async (fn, args, msg) => { try { await call(fn, args); if (msg) toast(msg); reload(); } catch (e) { toast(e.message, 'error'); } };
@@ -136,7 +136,8 @@ export function storeList(el, lines, mode, reload) {
   wireMore(el, lines, reload);
 }
 
-// ---------- pilot: pickups ----------
+// ---------- pilot: pickups (one short line per arrangement no; tap to open) ----------
+const openPk = new Set();
 export function pickupList(el, lines, reload, { office = false } = {}) {
   const sel = lines.filter((l) => l.status === 'open' && l.stage === 5 && l.pickup_id);
   if (!sel.length) { el.innerHTML = `<p class="empty">${office ? 'No pickups out right now.' : 'No pickups for you right now.'}</p>`; return; }
@@ -144,14 +145,18 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
   sel.forEach((l) => { if (!groups.has(l.pickup_id)) groups.set(l.pickup_id, []); groups.get(l.pickup_id).push(l); });
   const pk = [...groups.entries()].sort((a, b) => Date.parse(a[1][0].assigned_at) - Date.parse(b[1][0].assigned_at));
   el.innerHTML = pk.map(([id, ls]) => {
-    const l0 = ls[0], late = lateBy(l0);
-    return `<div class="ocard ${late > 0 ? 'late' : ''}">
-      <div class="ohead"><div><b>${esc(l0.dist_name || distName(l0.distributor_id) || 'Distributor')}</b>
-        <div class="muted small">${l0.invoice_no ? `Invoice <b>${esc(l0.invoice_no)}</b> · ` : ''}for ${esc(areaName(l0.warehouse_id))} · given ${hm(l0.assigned_at)}${office ? ` · ${esc(l0.pilot_name || (l0.porter ? `Porter: ${l0.porter}` : ''))}` : ''}</div></div>
-        <span class="chip ${late > 0 ? 'bad' : ''}">${late > 0 ? `Late ${dur(late)}` : `${dur(minsSince(l0.assigned_at))}`}</span></div>
-      ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)}</span>`)).join('')}
-      <div class="ofoot row">${office ? `<button class="btn" data-re="${id}">Change pilot</button>` : ''}<button class="btn primary" data-pk="${id}">Picked up</button></div></div>`;
+    const l0 = ls[0], late = lateBy(l0), open = openPk.has(id);
+    const chip = `<span class="chip ${late > 0 ? 'bad' : minsSince(l0.assigned_at) < 15 ? 'warn' : 'ok'}">${late > 0 ? `Late ${dur(late)}` : minsSince(l0.assigned_at) < 15 ? 'New' : dur(minsSince(l0.assigned_at))}</span>`;
+    return `<div class="pkrow ${late > 0 ? 'late' : ''} ${open ? 'open' : ''}" data-id="${id}">
+      <div class="pkhead" data-tog="${id}"><b>${esc(l0.arr_no || `Pickup ${id}`)}</b>
+        <span class="muted small">${esc(l0.dist_name || distName(l0.distributor_id) || '')} · ${ls.length} med${ls.length > 1 ? 's' : ''}${office ? ` · ${esc(l0.pilot_name || (l0.porter ? `Porter: ${l0.porter}` : ''))}` : ''}</span>
+        ${chip}<span class="caret">${open ? '▾' : '›'}</span></div>
+      ${open ? `<div class="pkbody"><div class="muted small">${l0.invoice_no ? `Invoice <b>${esc(l0.invoice_no)}</b> · ` : ''}for ${esc(areaName(l0.warehouse_id))} · given ${hm(l0.assigned_at)}</div>
+        ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)}</span>`)).join('')}
+        <div class="ofoot row">${office ? `<button class="btn" data-re="${id}">Change pilot</button>` : ''}<button class="btn primary" data-pk="${id}">Picked up</button></div></div>` : ''}
+    </div>`;
   }).join('');
+  $$('[data-tog]', el).forEach((h) => (h.onclick = () => { const id = Number(h.dataset.tog); openPk.has(id) ? openPk.delete(id) : openPk.add(id); pickupList(el, lines, reload, { office }); }));
   $$('[data-pk]', el).forEach((b) => (b.onclick = () => pickedDialog(groups.get(Number(b.dataset.pk)), Number(b.dataset.pk), reload)));
   $$('[data-re]', el).forEach((b) => (b.onclick = async () => {
     const wrap = document.createElement('div');
@@ -198,8 +203,23 @@ function pickedDialog(ls, pickupId, reload) {
 }
 
 // ---------- screens ----------
+let pilotPoll = null;
+function ring() {
+  try {
+    const A = window.AudioContext || window.webkitAudioContext; const ctx = new A();
+    [0, 0.25, 0.5].forEach((t) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.25, ctx.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.2); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.22); });
+  } catch { /* no sound */ }
+  try { navigator.vibrate?.([300, 120, 300]); } catch { /* no vibration */ }
+}
+const seenKey = () => `rio-seen-pickups-${ops.me.id}`;
 export async function drawPilot(el) {
   const lines = await loadBoard(null, 0);
+  // new pickups since last look → ring + banner (only for the delivery boy himself)
+  const mine = [...new Set(lines.filter((l) => l.status === 'open' && l.stage === 5 && l.pickup_id).map((l) => l.pickup_id))];
+  let seen = null; try { seen = JSON.parse(localStorage.getItem(seenKey()) || 'null'); } catch { seen = null; }
+  const fresh = seen ? mine.filter((id) => !seen.includes(id)) : [];
+  try { localStorage.setItem(seenKey(), JSON.stringify(mine)); } catch { /* ignore */ }
   const office = isOffice();
   const done = lines.filter((l) => l.picked_at && new Date(l.picked_at).toDateString() === new Date().toDateString());
   el.innerHTML = `<div class="ohdr"><h2>${office ? 'Pickups out' : 'My pickups'}</h2><button class="btn ghost small" id="rf">Refresh</button></div>
@@ -207,7 +227,19 @@ export async function drawPilot(el) {
     <h3 class="sub">Picked up today (${new Set(done.map((l) => l.pickup_id ?? l.id)).size})</h3>
     <div class="muted small">${done.map((l) => `${esc(l.item_name)} ×${fmtNum(l.picked_qty)} · ${hm(l.picked_at)}`).join('<br>') || '—'}</div>`;
   $('#rf', el).onclick = () => drawPilot(el);
+  if (fresh.length && !office) {
+    const f = lines.filter((l) => fresh.includes(l.pickup_id));
+    const names = [...new Set(f.map((l) => `${l.arr_no || ''} · ${l.dist_name || ''}`))];
+    $('#pl', el).insertAdjacentHTML('beforebegin', `<div class="note warn newpk">🔔 New pickup: ${names.map(esc).join(', ')}</div>`);
+    fresh.forEach((id) => openPk.add(id));
+    ring();
+  }
   pickupList($('#pl', el), lines, () => drawPilot(el), { office });
+  clearInterval(pilotPoll);
+  if (!office) pilotPoll = setInterval(() => {
+    if (!el.isConnected) return clearInterval(pilotPoll);
+    if (document.visibilityState === 'visible' && !document.querySelector('.modal-wrap')) drawPilot(el);
+  }, 30000);
 }
 
 const STORE_TABS = [['wh', 'To check', 6], ['call', 'Call customer', 8], ['disp', 'Hand over', 9], ['wait', 'Waiting', 7], ['handed', 'Done today', 10]];

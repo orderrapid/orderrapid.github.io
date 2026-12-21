@@ -1,6 +1,6 @@
 // Place order: call one distributor, tick what he has, place one order. Placed lines leave the list.
 import { esc, $, $$, toast, fmtNum, confirmBox } from '../js/ui.js';
-import { ops, areaName, call, opt, VIA, hm, dur, minsSince, promise, lateBy, attention } from './lib.js';
+import { ops, areaName, call, opt, VIA, hm, dur, minsSince, promise, lateBy, attention, waLink } from './lib.js';
 import { loadBoard } from './field.js';
 
 const S = { area: '', odate: '', sdate: '', via: 'call', dist: '', started: null, tick: new Map(), deliv: 'pilot', pilot: '', porter: '', invoice: '', openRow: null };
@@ -77,11 +77,11 @@ export async function drawPlace(el) {
         <button class="btn primary" id="pgo" ${ticked.length ? '' : 'disabled'}>Place order</button>
       </div></div>` : ''}
     <h3 class="sub">Placed today (${placed.length})</h3>
-    ${placed.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Distributor</th><th>Area</th><th>Invoice / Order ID</th><th class="num">Meds</th><th>Started</th><th>Placed</th><th>Took</th><th>By</th><th>Delivery</th></tr>
-      ${placed.map((o) => `<tr class="prow" data-o="${o.id}"><td><b>${esc(o.distributor || '')}</b></td><td>${esc(areaName(o.warehouse_id))}</td><td>${esc(o.invoice_no || '—')}</td><td class="num">${o.lines}</td>
+    ${placed.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Arrangement no</th><th>Distributor</th><th>Area</th><th>Invoice / Order ID</th><th class="num">Meds</th><th>Started</th><th>Placed</th><th>Took</th><th>By</th><th>Delivery</th></tr>
+      ${placed.map((o) => `<tr class="prow" data-o="${o.id}"><td><b>${esc(o.arr_no || '')}</b></td><td>${esc(o.distributor || '')}</td><td>${esc(areaName(o.warehouse_id))}</td><td>${esc(o.invoice_no || '—')}</td><td class="num">${o.lines}</td>
         <td>${hm(o.started_at)}</td><td>${hm(o.placed_at)}</td><td>${o.started_at ? dur((Date.parse(o.placed_at) - Date.parse(o.started_at)) / 60000) : ''}</td><td>${esc(o.by_name || '')}</td>
         <td>${o.delivery === 'direct' ? 'Distributor direct' : o.delivery === 'porter' ? `Porter: ${esc(o.porter || '')}` : esc(o.pilot || '')}</td></tr>
-        ${S.openRow === o.id ? `<tr><td colspan="9" class="small">${(o.items || []).map((i) => `${esc(i.order_no)} · ${esc(i.customer || '')} · ${esc(i.item)} ×${fmtNum(i.qty)}`).join('<br>')}</td></tr>` : ''}`).join('')}</table></div>`
+        ${S.openRow === o.id ? `<tr><td colspan="10" class="small">${(o.items || []).map((i) => `${esc(i.order_no)} · ${esc(i.customer || '')} · ${esc(i.item)} ×${fmtNum(i.qty)}`).join('<br>')}</td></tr>` : ''}`).join('')}</table></div>`
       : '<p class="muted small">No distributor orders placed yet today.</p>'}`;
 
   const redraw = () => drawPlace(el);
@@ -149,9 +149,9 @@ export async function drawPlace(el) {
             <p class="small">They are unticked. Check the rest and place again.</p>` });
         return redraw();
       }
-      toast(`Order to ${d.name} placed — ${r.lines} medicine(s)`);
       S.tick.clear(); S.invoice = ''; S.porter = ''; S.dist = ''; S.started = null;
       redraw();
+      notifyDialog(r.order_id);
     } catch (e) { toast(e.message, 'error'); $('#pgo', el).disabled = false; }
   };
   // live timer + who else is ticking (every 20 s)
@@ -169,4 +169,31 @@ export async function drawPlace(el) {
 function releaseAll() {
   if (S.tick.size) call('ops_claim', { p_ids: [...S.tick.keys()], p_on: false }).catch(() => {});
   S.tick.clear();
+}
+
+// after placing: tell the delivery boy (WhatsApp) or copy the message for the porter
+async function notifyDialog(id) {
+  let o;
+  try { o = await call('ops_order_info', { p_id: id }); } catch { o = null; }
+  if (!o) { toast('Order placed'); return; }
+  const items = (o.items || []).map((i) => `• ${i.item}${i.pack ? ` (${i.pack})` : ''} × ${fmtNum(i.qty)}`).join('\n');
+  const msg = `🛵 New pickup ${o.arr_no}\n${o.distributor || ''}${o.invoice_no ? ` (Inv ${o.invoice_no})` : ''}\nFor: ${areaName(o.warehouse_id)}\n${items}\n\nOpen Rio Purchase App → Pickups`;
+  if (o.delivery === 'direct') { toast(`Placed: ${o.arr_no} — ${o.distributor} will deliver`); return; }
+  const who = o.delivery === 'pilot' ? o.pilot : `Porter ${o.porter || ''}`;
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<div class="modal"><h3>✅ Placed: ${esc(o.arr_no)}</h3>
+    <p class="small">${esc(o.distributor || '')} · ${(o.items || []).length} medicine(s) · ${esc(who || '')}${o.pilot_mobile ? ` (${esc(o.pilot_mobile)})` : ''}</p>
+    <div class="msg">${esc(msg)}</div>
+    ${o.delivery === 'pilot' && !o.pilot_mobile ? `<p class="note warn small">${esc(o.pilot || 'This delivery boy')} has no mobile number yet — Admin can add it in the purchase app → Users. You can copy the message for now.</p>` : ''}
+    <div class="row wrap">
+      ${o.delivery === 'pilot' && o.pilot_mobile ? `<a class="btn primary" target="_blank" rel="noopener" href="${waLink(o.pilot_mobile, msg)}" data-x="sent">💬 Send to ${esc(o.pilot)} on WhatsApp</a>` : ''}
+      <button class="btn" data-x="copy">Copy message</button><button class="btn ghost" data-x="no">Close</button></div></div>`;
+  document.body.appendChild(wrap);
+  wrap.onclick = async (e) => {
+    const x = e.target.closest('[data-x]')?.dataset.x;
+    if (e.target === wrap || x === 'no') return wrap.remove();
+    if (x === 'copy') { try { await navigator.clipboard.writeText(msg); toast('Message copied'); } catch { toast('Could not copy — select the text and copy', 'error'); } }
+    if (x === 'sent') setTimeout(() => wrap.remove(), 300);
+  };
 }

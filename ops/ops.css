@@ -98,3 +98,12 @@ label.check { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
 }
 @media (min-width: 761px) { .dcard { bottom: 10px; } }
 .applogo { width: 28px; height: 28px; border-radius: 7px; margin-right: 8px; vertical-align: middle; } .applogo.big { width: 44px; height: 44px; border-radius: 11px; }
+/* delivery boy: one short line per arrangement no */
+.pkrow { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; }
+.pkrow.late { border-color: var(--bad); background: #fff6f6; }
+.pkrow.open { border-color: var(--brand); }
+.pkhead { display: flex; align-items: center; gap: 8px; padding: 12px; cursor: pointer; flex-wrap: wrap; }
+.pkhead .muted { flex: 1; min-width: 120px; }
+.pkhead .caret { font-size: 1.2rem; color: var(--muted); }
+.pkbody { padding: 0 12px 12px; }
+.newpk { font-weight: 600; }
