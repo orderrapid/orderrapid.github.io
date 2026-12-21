@@ -25,7 +25,7 @@ export default {
         <p class="muted">New people sign up from the login page, then you give them a role here.
           If someone forgets their password, use <b>Set password</b> and tell them the new one.</p>
         <div class="scroll"><table class="tbl">
-          <tr><th>Name</th><th>Email</th><th>Joined</th><th>Role</th><th>Area <span class="muted small">(Pilot / Store)</span></th><th>Access</th><th></th></tr>
+          <tr><th>Name</th><th>Email</th><th>Joined</th><th>Role</th><th>Area <span class="muted small">(Pilot / Store)</span></th><th>Mobile <span class="muted small">(for WhatsApp)</span></th><th>Access</th><th></th></tr>
           ${rows.map((u) => {
             const me = u.user_id === state.profile.user_id;
             return `<tr data-id="${u.user_id}" class="${u.role === 'pending' ? 'flag' : ''}">
@@ -35,6 +35,7 @@ export default {
                 ${ROLES.map(([v, l]) => `<option value="${v}" ${u.role === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
               <td>${['pilot', 'store'].includes(u.role) ? `<select class="area"><option value="">${u.role === 'store' ? 'Choose…' : 'Any'}</option>
                 ${state.warehouses.map((w) => `<option value="${w.id}" ${String(u.ops_warehouse_id) === String(w.id) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}</td>
+              <td><input class="mob" inputmode="numeric" maxlength="13" placeholder="${u.role === 'pilot' ? '10-digit mobile' : 'optional'}" value="${esc(u.mobile || '')}" style="width:120px"></td>
               <td>${me ? 'On' : `<button class="btn ghost small act" data-a="${u.active}">${u.active ? 'On — block' : 'Blocked — allow'}</button>`}</td>
               <td><button class="btn ghost small pw">Set password</button></td></tr>`;
           }).join('')}
@@ -48,6 +49,13 @@ export default {
     $$('select.area', el).forEach((s) => (s.onchange = async () => {
       try { await sb.from('profiles').update({ ops_warehouse_id: s.value ? Number(s.value) : null }).eq('user_id', s.closest('tr').dataset.id).then(check); toast('Area saved'); }
       catch (e) { toast(/ops_warehouse_id/.test(e.message) ? 'Run SQL file 32 first' : e.message, 'error'); }
+    }));
+    $$('input.mob', el).forEach((i) => (i.onchange = async () => {
+      const v = i.value.replace(/\D/g, '').slice(-10);
+      if (v && v.length !== 10) { toast('Enter a 10-digit mobile number', 'error'); return; }
+      i.value = v;
+      try { await sb.from('profiles').update({ mobile: v || null }).eq('user_id', i.closest('tr').dataset.id).then(check); toast('Mobile saved'); }
+      catch (e) { toast(/mobile/.test(e.message) ? 'Run SQL file 34 first' : e.message, 'error'); }
     }));
     $$('button.act', el).forEach((b) => (b.onclick = async () => {
       const on = b.dataset.a === 'true';
