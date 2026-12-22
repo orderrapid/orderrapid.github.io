@@ -102,7 +102,7 @@ export async function drawTracker(el, { fresh = true } = {}) {
       <label class="field"><span>Placed by</span><select id="tp"><option value="">All</option>${uniq((r) => r.placed_by).map((x) => opt(x, x, F.by)).join('')}</select></label>
       <div class="field"><span>Status</span><details class="msel"><summary>${F.status.size ? `${F.status.size} chosen` : 'All'}</summary>
         <div class="mlist">${STATUSES.map((s) => `<label><input type="checkbox" value="${esc(s)}" ${F.status.has(s) ? 'checked' : ''}> ${esc(s)} <span class="muted">${base.filter((r) => r._st === s).length}</span></label>`).join('')}
-        <button class="btn ghost small" id="sclr">Clear</button></div></details></div>
+        <div class="row"><button class="btn ghost small" id="sclr">Clear</button><button class="btn primary small" id="sdone">Done</button></div></div></details></div>
       <label class="check"><input type="checkbox" id="tl" ${F.late ? 'checked' : ''}> Late only</label>
       <label class="field grow"><span>Search</span><input id="tq" placeholder="Order #, customer, phone, medicine, AR no" value="${esc(F.q)}"></label>
     </div>
@@ -127,6 +127,10 @@ export async function drawTracker(el, { fresh = true } = {}) {
   $('#tl', el).onchange = (e) => { F.late = e.target.checked; redraw(); };
   $$('.msel input', el).forEach((c) => (c.onchange = () => { c.checked ? F.status.add(c.value) : F.status.delete(c.value); redraw().then(() => { const d = $('.msel', el); if (d) d.open = true; }); }));
   $('#sclr', el).onclick = (e) => { e.preventDefault(); F.status.clear(); redraw(); };
+  $('#sdone', el).onclick = (e) => { e.preventDefault(); $('.msel', el).open = false; };
+  // close the Status list on a click outside it or Esc
+  document.removeEventListener('click', closeMsel, true); document.removeEventListener('keydown', closeMsel, true);
+  document.addEventListener('click', closeMsel, true); document.addEventListener('keydown', closeMsel, true);
   const tq = $('#tq', el);
   tq.oninput = () => { clearTimeout(tq._t); tq._t = setTimeout(() => { F.q = tq.value; redraw().then(() => { const n = $('#tq', el); n?.focus(); n?.setSelectionRange(n.value.length, n.value.length); }); }, 300); };
   $$('[data-tile]', el).forEach((b) => (b.onclick = () => { F.tile = b.dataset.tile === 'all' ? '' : b.dataset.tile; redraw(); }));
@@ -141,6 +145,12 @@ export async function drawTracker(el, { fresh = true } = {}) {
       (r.calls || []).map((c) => `${t(c.at)} ${CALL_RESULT[c.result] || c.result} ${c.by || ''}${c.remark ? ` — ${c.remark}` : ''}`).join(' | ')]));
     downloadExcel(`tracker-${F.from}${F.to !== F.from ? `-to-${F.to}` : ''}.xlsx`, { Tracker: data });
   };
+}
+
+function closeMsel(e) {
+  const d = document.querySelector('.msel[open]');
+  if (!d) return;
+  if (e.type === 'keydown' ? e.key === 'Escape' : !d.contains(e.target)) d.open = false;
 }
 
 // full journey of one medicine
