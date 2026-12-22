@@ -8,6 +8,7 @@ const S = { when: new Date().getHours() >= 20 || new Date().getHours() < 7 ? 'mo
 let others = {};            // line id → name of who else is ticking it
 let lines = [], timer = null, poll = null;
 
+const dt = (ts) => { if (!ts) return ''; const d = new Date(ts); return `${d.getDate()} ${d.toLocaleString('en-IN', { month: 'short' })}, ${d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`; };
 const ist = (ts) => (ts ? new Date(Date.parse(ts) + 330 * 60000).toISOString().slice(0, 10) : '');
 const distByName = (n) => ops.distributors.find((d) => d.name.toLowerCase() === String(n || '').trim().toLowerCase());
 
@@ -58,15 +59,17 @@ export async function drawPlace(el) {
       ${d && S.started ? `<span class="chip warn" id="tmr">Started ${hm(S.started)} · ${dur(minsSince(S.started))}</span>` : '<span class="muted small">choose him, then tick what he has</span>'}
     </div>
     ${shown.length ? `<div class="scroll"><table class="tbl compact ptab">
-      <tr><th></th><th>Order #</th><th>Customer Name</th><th>Customer Phone</th><th>Item Name</th><th>Pack Size</th><th class="num">Qty</th><th>Ordering</th><th></th></tr>
+      <tr><th></th><th>Order #</th><th>Order Date &amp; Time</th><th>Scheduled Date &amp; Time</th><th>Customer Name</th><th>Customer Phone</th><th>Item Name</th><th>Pack Size</th><th class="num">Qty</th><th>Ordering</th><th></th></tr>
       ${shown.map((l) => {
         const t = S.tick.get(l.id), who = others[l.id], pr = promise(l), att = attention(l);
         const less = t && l.qty != null && Number(t.qty) < Number(l.qty);
         return `<tr data-id="${l.id}" class="${t ? 'on' : ''}">
           <td><input type="checkbox" class="tk" ${t ? 'checked' : ''} ${d ? '' : 'disabled title="Choose the distributor first"'}></td>
-          <td>${esc(l.order_no)}</td><td>${esc(l.customer || '')}${l.rx ? ' <span class="chip info">Rx</span>' : ''}</td><td>${esc(l.phone || '')}</td>
+          <td>${esc(l.order_no)}</td><td class="nowrap">${dt(l.rio_created_at) || '<span class="muted">—</span>'}</td>
+          <td class="nowrap ${pr ? (pr.cls === 'bad' ? 'bad-text' : pr.cls === 'warn' ? 'warn-text' : '') : ''}">${l.scheduled_at ? dt(l.scheduled_at) : '<span class="muted">Unscheduled</span>'}</td>
+          <td>${esc(l.customer || '')}${l.rx ? ' <span class="chip info">Rx</span>' : ''}</td><td>${esc(l.phone || '')}</td>
           <td>${esc(l.item_name)}${l.split_from ? ' <span class="chip">rest</span>' : ''}${att.map((a) => `<div class="chip bad small">${esc(a)}${l.problem_note ? ` — ${esc(l.problem_note)}` : ''}</div>`).join('')}
-            ${pr && pr.cls !== 'ok' ? `<div class="chip ${pr.cls} small">${esc(pr.text)}</div>` : ''}${l.rio_dist ? `<div class="muted small">Rio: ${esc(l.rio_dist)}</div>` : ''}</td>
+            ${pr && pr.cls !== 'ok' ? `<div class="chip ${pr.cls} small">${esc(pr.left < 0 ? `Late ${dur(-pr.left)}` : `${dur(pr.left)} left`)}</div>` : ''}${l.rio_dist ? `<div class="muted small">Rio: ${esc(l.rio_dist)}</div>` : ''}</td>
           <td>${esc(l.pack || '')}</td><td class="num"><b>${fmtNum(l.qty)}</b></td>
           <td>${t ? `<input type="number" class="oq" min="1" step="1" value="${t.qty}">` : ''}</td>
           <td class="small">${who ? `<span class="muted">${esc(who)} is ordering this</span>` : ''}
