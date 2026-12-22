@@ -1,10 +1,10 @@
-// Phone screens: Pilot (pickups) and Store team (check → call → hand to pickers).
+// Phone screens: Pilot (reach → pick up → carry → hand to warehouse) and Store team (receive bill → Rio entry → put away → call customer).
 // The board uses the same pieces for the office team.
 import { esc, $, $$, toast, confirmBox, fmtNum } from '../js/ui.js';
 import { sb, check } from '../js/db.js';
 import { notifyOrders } from './notify.js';
 import { ops, role, isOffice, areaName, distName, byOrder, waitInfo, lateBy, minsSince, dur, hm, promise, attention,
-  telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target } from './lib.js';
+  telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target, whStep, getLoc, CALL_RESULT } from './lib.js';
 
 export async function loadBoard(wh, days = 0) {
   return sb.rpc('ops_board', { p_warehouse_id: wh ? Number(wh) : null, p_days: days }).then(check);
@@ -74,65 +74,122 @@ export function wireMore(el, lines, reload) {
 }
 
 // ---------- store-team lists (also used on the board) ----------
-// mode: wh (6) | wait (7) | call (8) | disp (9) | handed (10)
-export function storeList(el, lines, mode, reload) {
-  const st = { wh: 6, wait: 7, call: 8, disp: 9, handed: 10 }[mode];
-  const sel = lines.filter((l) => l.status === 'open' && l.stage === st);
-  if (!sel.length) {
-    el.innerHTML = `<p class="empty">${{ wh: 'Nothing to check — no medicines brought in yet.', wait: 'Nothing waiting.', call: 'No customer to call right now.',
-      disp: 'Nothing to hand over.', handed: 'Nothing handed over today.' }[mode]}</p>`;
-    return;
+// mode: recv | bill | put (stage 6, one card per distributor bill) · wait (7) · call (8) · done (closed today by the call)
+const W_MODES = ['recv', 'bill', 'put'];
+export const storeIn = (l, mode) => {
+  if (W_MODES.includes(mode)) {
+    if (l.status !== 'open' || l.stage !== 6) return false;
+    const k = whStep(l).key;
+    return mode === 'recv' ? k === 'recv' || k === 'carry' : k === mode;
   }
+  if (mode === 'done') return ['done', 'cancelled'].includes(l.status) && !!l.called_at && new Date(l.called_at).toDateString() === new Date().toDateString();
+  return l.status === 'open' && l.stage === { wait: 7, call: 8 }[mode];
+};
+const EMPTY = { recv: 'No bill to receive right now.', bill: 'No bill waiting for Rio entry.', put: 'Nothing to put away.', wait: 'Nothing waiting.',
+  call: 'No customer to call right now.', done: 'No customer confirmed today yet.' };
+const wChip = (l) => { const w = whStep(l), m = minsSince(w.from), late = Math.max(0, m - target(w.t));
+  return `<span class="chip ${late > 0 ? 'bad' : ''}">${late > 0 ? `Late ${dur(late)}` : dur(m)}</span>`; };
+const callsHtml = (cs) => (cs || []).map((c) => `${hm(c.at)} · ${esc(CALL_RESULT[c.result] || c.result)} · ${esc(c.by || '')}${c.remark ? ` — “${esc(c.remark)}”` : ''}`).join('<br>');
+
+export function storeList(el, lines, mode, reload) {
+  const sel = lines.filter((l) => storeIn(l, mode));
+  if (!sel.length) { el.innerHTML = `<p class="empty">${EMPTY[mode]}</p>`; return; }
+  if (W_MODES.includes(mode)) return billList(el, sel, mode, lines, reload);
   const orders = byOrder(sel).sort((a, b) => Math.max(...b.lines.map(lateBy)) - Math.max(...a.lines.map(lateBy)));
   el.innerHTML = orders.map((o) => {
-    const ids = o.lines.map((l) => l.id).join(',');
+    const ids = o.lines.map((l) => l.id).join(','), l0 = o.lines[0];
     let foot = '';
-    if (mode === 'wh') foot = `<div class="row"><button class="btn" data-a="wrong" data-ids="${ids}">Wrong / not received</button><button class="btn primary" data-a="ok" data-ids="${ids}">All checked OK</button></div>`;
-    if (mode === 'call') foot = `<a class="btn primary wide" href="${telLink(o.phone)}" data-a="dial" data-ids="${ids}">📞 Call ${esc(o.phone || '')}</a>
-      <div class="row"><button class="btn" data-a="collect" data-ids="${ids}">Will collect</button><button class="btn" data-a="deliver" data-ids="${ids}">Deliver</button>
-      <button class="btn" data-a="no_answer" data-ids="${ids}">No answer</button></div>
-      ${o.lines[0].call_tries ? `<p class="muted small">Tried ${o.lines[0].call_tries} time(s), last ${hm(o.lines[0].last_call_at)}</p>` : ''}`;
-    if (mode === 'disp') foot = `<p class="muted small">Customer: ${esc({ collect: 'will collect', deliver: 'deliver' }[o.lines[0].call_result] || '')}</p>
-      <button class="btn primary wide" data-a="dispatch" data-ids="${ids}">Handed to picker team</button>`;
+    if (mode === 'call') foot = `<a class="btn primary wide" href="${telLink(o.phone)}" data-a="dial">📞 Call ${esc(o.phone || '')}</a>
+      <div class="row wrap"><button class="btn" data-a="deliver" data-ids="${ids}">✔ Confirmed — deliver</button><button class="btn" data-a="collect" data-ids="${ids}">✔ Will collect</button>
+      <button class="btn" data-a="no_answer" data-ids="${ids}">No answer</button><button class="btn" data-a="cancelled" data-ids="${ids}">Customer cancelled</button></div>
+      ${(l0.calls || []).length ? `<p class="muted small">${callsHtml(l0.calls)}</p>` : ''}`;
     if (mode === 'wait') foot = `<p class="muted small">Waiting for: ${esc([...new Set(lines.filter((x) => x.order_no === o.order_no && x.warehouse_id === o.warehouse_id && x.stage < 7 && ['open', 'short'].includes(x.status)).map((x) => `${x.item_name} (${waitInfo(x).label})`))].join(', ') || '—')}</p>`;
-    if (mode === 'handed') foot = `<p class="muted small">Handed ${hm(o.lines[0].dispatched_at)} by ${esc(o.lines[0].dispatched_by || '')}${o.lines[0].in_rio ? '' : ' · billed'}</p>`;
-    const right = (l) => (mode === 'wh' ? `<span class="muted small">${esc(l.dist_name || '')}${l.delivery === 'direct' ? ' · <span class="chip">Distributor direct</span>' : ` · got ${fmtNum(l.picked_qty ?? l.qty)}${l.carrier_name ? ` · brought by ${esc(l.carrier_name)}${l.pk_picked_by && l.pk_picked_by !== l.carrier_name ? ` (picked by ${esc(l.pk_picked_by)})` : ''}` : ''}`}${l.invoice_no ? ` · Inv ${esc(l.invoice_no)}` : ''}${l.arr_no ? ` · ${esc(l.arr_no)}` : ''}</span>` : '');
-    return `<div class="ocard">${orderHead(o, timeChip(o.lines[0]))}${o.lines.map((l) => lineRow(l, right(l))).join('')}<div class="ofoot">${foot}</div></div>`;
+    if (mode === 'done') foot = `<p class="muted small">${callsHtml(l0.calls)}</p>`;
+    return `<div class="ocard">${orderHead(o, mode === 'done' ? `<span class="chip ${l0.status === 'done' ? 'ok' : 'bad'}">${esc(CALL_RESULT[l0.call_result] || l0.close_reason || '')}</span>` : timeChip(l0))}${o.lines.map((l) => lineRow(l)).join('')}<div class="ofoot">${foot}</div></div>`;
   }).join('');
-  const go = async (fn, args, msg) => { try { await call(fn, args); if (msg) toast(msg); reload(); } catch (e) { toast(e.message, 'error'); } };
-  $$('[data-a]', el).forEach((b) => (b.onclick = async (e) => {
-    const ids = b.dataset.ids.split(',').map(Number), a = b.dataset.a;
+  $$('[data-a]', el).forEach((b) => (b.onclick = (e) => {
+    const a = b.dataset.a;
     if (a === 'dial') return;   // the phone app opens; result buttons record it
     e.preventDefault();
-    if (a === 'ok') return go('ops_arrival', { p_ids: ids, p_result: 'ok', p_note: '' }, 'Checked');
-    if (a === 'wrong') {
-      const opts = sel.filter((l) => ids.includes(l.id));
-      const wrap = document.createElement('div');
-      wrap.className = 'modal-wrap';
-      wrap.innerHTML = `<div class="modal"><h3>Which medicine is wrong or damaged?</h3>
-        ${opts.map((l) => `<label class="check"><input type="checkbox" value="${l.id}"> ${esc(l.item_name)} ×${fmtNum(l.qty)}</label>`).join('')}
-        <label class="field"><span>What is wrong</span><input id="wn" placeholder="e.g. not received, 10 Tablet instead of 15, broken strip"></label>
-        <p class="muted small">It goes back to the purchase team's Place order list. The others are marked OK.</p>
-        <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save</button></div></div>`;
-      document.body.appendChild(wrap);
-      wrap.onclick = async (ev) => {
-        const x = ev.target.closest('[data-x]')?.dataset.x;
-        if (ev.target === wrap || x === 'no') return wrap.remove();
-        if (x !== 'yes') return;
-        const bad = $$('input:checked', wrap).map((i) => Number(i.value));
-        if (!bad.length) return toast('Tick the wrong medicine', 'error');
-        if (!$('#wn', wrap).value.trim()) return toast('Write what is wrong', 'error');
-        try {
-          await call('ops_arrival', { p_ids: bad, p_result: 'wrong', p_note: $('#wn', wrap).value });
-          const good = ids.filter((i) => !bad.includes(i));
-          if (good.length) await call('ops_arrival', { p_ids: good, p_result: 'ok', p_note: '' });
-          wrap.remove(); toast('Saved'); reload();
-        } catch (err) { toast(err.message, 'error'); }
-      };
-      return;
-    }
-    if (['collect', 'deliver', 'no_answer'].includes(a)) return go('ops_call', { p_ids: ids, p_result: a }, a === 'no_answer' ? 'Saved — call again later' : 'Customer called');
-    if (a === 'dispatch') return go('ops_dispatch', { p_ids: ids }, 'Handed to picker team');
+    const ids = b.dataset.ids.split(',').map(Number);
+    const need = a === 'no_answer' || a === 'cancelled';
+    const w = modal(`<h3>${esc(CALL_RESULT[a])}</h3>
+      <label class="field"><span>Remark — what the customer said${need ? ' (compulsory)' : ' (optional)'}</span>
+        <textarea id="rk" rows="3" placeholder="${need ? (a === 'no_answer' ? 'e.g. phone switched off, call after 6 pm' : 'e.g. bought from another shop') : 'e.g. deliver after 6 pm, call before coming'}"></textarea></label>
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save</button></div>`);
+    $('#rk', w).focus();
+    w.onclick = async (ev) => {
+      const x = ev.target.closest('[data-x]')?.dataset.x;
+      if (ev.target === w || x === 'no') return w.remove();
+      if (x !== 'yes') return;
+      const rk = $('#rk', w).value.trim();
+      if (need && !rk) return toast('Write the remark', 'error');
+      try { await call('ops_call', { p_ids: ids, p_result: a, p_remark: rk }); w.remove();
+        toast(a === 'no_answer' ? 'Saved — call again later' : a === 'cancelled' ? 'Order closed — customer cancelled' : 'Done — customer confirmed'); reload(); }
+      catch (err) { toast(err.message, 'error'); }
+    };
+  }));
+  wireMore(el, lines, reload);
+}
+
+// warehouse: one card per distributor bill (= one placed order)
+function billList(el, sel, mode, lines, reload) {
+  const pri = (l) => (whStep(l).key === 'carry' ? 2 : l.o_wh_handover_at ? 0 : 1);   // handed over first, still on the way last
+  const bills = [...groupBy(sel, 'place_id').values()].sort((a, b) => pri(a[0]) - pri(b[0]) || lateBy(b[0]) - lateBy(a[0]) || Date.parse(whStep(a[0]).from || 0) - Date.parse(whStep(b[0]).from || 0));
+  el.innerHTML = bills.map((ls) => {
+    const l0 = ls[0], st = whStep(l0);
+    const from = l0.delivery === 'direct' ? '<span class="chip">Distributor direct</span>'
+      : st.key === 'carry' ? `On the way with <b>${esc(l0.carrier_name || l0.pilot_name || l0.porter || '')}</b> (picked ${hm(l0.pk_picked_at)})`
+      : `Brought by <b>${esc(l0.o_wh_handover_by || l0.carrier_name || l0.porter || '')}</b>${l0.pk_picked_by && l0.pk_picked_by !== (l0.o_wh_handover_by || l0.carrier_name) ? ` (picked by ${esc(l0.pk_picked_by)})` : ''}${l0.o_wh_handover_at ? ` · handed ${hm(l0.o_wh_handover_at)}` : ''}`;
+    const got = (l) => (l.pickup_short ? ` <span class="chip warn small">got ${fmtNum(l.picked_qty)} of ${fmtNum(Number(l.qty) + Number(l.pickup_short))}</span>` : '');
+    let foot = '';
+    if (mode === 'recv') foot = `<label class="btn primary wide cam">📷 Receive — take photo of the bill<input type="file" accept="image/*" capture="environment" data-rcv="${l0.place_id}" hidden></label>`;
+    if (mode === 'bill') foot = `<div class="muted small">Received ${hm(l0.o_wh_received_at)} by ${esc(l0.o_wh_received_by || '')} ${l0.o_wh_bill_path ? `· <a href="#" data-ph="${esc(l0.o_wh_bill_path)}">see bill photo</a>` : ''}</div>
+      <div class="row"><button class="btn" data-wrong="${l0.place_id}">Some wrong / missing</button><button class="btn primary" data-ok="${l0.place_id}">✔ Entered in Rio — all OK</button></div>`;
+    if (mode === 'put') foot = `<div class="muted small">Bill entered ${hm(l0.o_bill_entered_at)}</div><button class="btn primary wide" data-put="${l0.place_id}">✔ Put away done</button>`;
+    return `<div class="ocard"><div class="ohead"><div><b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')}${l0.invoice_no ? ` · Inv ${esc(l0.invoice_no)}` : ''} · ${esc(areaName(l0.warehouse_id))}</span></div>${wChip(l0)}</div>
+      <div class="muted small" style="padding:0 12px">${from}</div>
+      ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)} ${esc(l.customer || '')}</span>${got(l)}`)).join('')}
+      <div class="ofoot">${foot}</div></div>`;
+  }).join('');
+  const byPlace = (id) => sel.filter((l) => String(l.place_id) === String(id));
+  $$('[data-rcv]', el).forEach((inp) => (inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    const age = Math.max(0, Math.round((Date.now() - (f.lastModified || Date.now())) / 1000));
+    const lab = inp.closest('label'); lab.classList.add('busy'); lab.firstChild.textContent = 'Saving… ';
+    try {
+      const [path, loc] = await Promise.all([uploadImage(f, 'whbills'), getLoc(5000)]);
+      await call('ops_wh_receive', { p_order: Number(inp.dataset.rcv), p_photo: path, p_age: age, p_loc: loc });
+      toast(age > 300 ? '⚠ Received — but the photo was not taken just now (it is marked)' : 'Received');
+      reload();
+    } catch (e) { toast(e.message, 'error'); reload(); }
+  }));
+  $$('[data-ph]', el).forEach((a) => (a.onclick = async (e) => { e.preventDefault(); const u = await fileUrl(a.dataset.ph); if (u) window.open(u, '_blank'); else toast('Photo not found', 'error'); }));
+  $$('[data-ok]', el).forEach((b) => (b.onclick = async () => {
+    try { await call('ops_bill_entered', { p_order: Number(b.dataset.ok), p_wrong: [], p_note: '' }); toast('Bill entered — now put away'); reload(); }
+    catch (e) { toast(e.message, 'error'); }
+  }));
+  $$('[data-wrong]', el).forEach((b) => (b.onclick = () => {
+    const opts = byPlace(b.dataset.wrong);
+    const w = modal(`<h3>Which medicine is wrong or missing?</h3>
+      ${opts.map((l) => `<label class="check"><input type="checkbox" value="${l.id}"> ${esc(l.item_name)} ×${fmtNum(l.qty)}</label>`).join('')}
+      <label class="field"><span>What is wrong</span><input id="wn" placeholder="e.g. not in the bag, 10 Tablet instead of 15, broken strip"></label>
+      <p class="muted small">Ticked ones go back to the purchase team's Place order list. The rest are marked entered in Rio.</p>
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save</button></div>`);
+    w.onclick = async (ev) => {
+      const x = ev.target.closest('[data-x]')?.dataset.x;
+      if (ev.target === w || x === 'no') return w.remove();
+      if (x !== 'yes') return;
+      const bad = $$('input:checked', w).map((i) => Number(i.value));
+      if (!bad.length) return toast('Tick the wrong medicine', 'error');
+      if (!$('#wn', w).value.trim()) return toast('Write what is wrong', 'error');
+      try { await call('ops_bill_entered', { p_order: Number(b.dataset.wrong), p_wrong: bad, p_note: $('#wn', w).value }); w.remove(); toast('Saved'); reload(); }
+      catch (err) { toast(err.message, 'error'); }
+    };
+  }));
+  $$('[data-put]', el).forEach((b) => (b.onclick = async () => {
+    try { await call('ops_put_away', { p_order: Number(b.dataset.put) }); toast('Put away'); reload(); }
+    catch (e) { toast(e.message, 'error'); }
   }));
   wireMore(el, lines, reload);
 }
@@ -169,17 +226,23 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
     return `<div class="pkrow ${lateBy(l0) > 0 || none ? 'late' : ''} ${open ? 'open' : ''}">
       <div class="pkhead" data-tog="${id}"><b>${esc(l0.arr_no || `Pickup ${id}`)}</b>
         <span class="muted small">${esc(l0.dist_name || distName(l0.distributor_id) || '')} · ${ls.length} med${ls.length > 1 ? 's' : ''}${office ? ` · ${who}` : ''}</span>
-        ${pkChip(l0)}<span class="caret">${open ? '▾' : '›'}</span></div>
+        ${l0.o_reached_at ? `<span class="chip info">At distributor ${dur(minsSince(l0.o_reached_at))}</span>` : pkChip(l0)}<span class="caret">${open ? '▾' : '›'}</span></div>
       ${office && none ? `<div class="muted small" style="padding:0 12px 8px">Given back by ${esc(l0.given_back_by || '')} ${hm(l0.given_back_at)}${l0.give_back_reason ? ` — ${esc(l0.give_back_reason)}` : ''}</div>` : ''}
       ${open ? `<div class="pkbody"><div class="muted small">${l0.invoice_no ? `Invoice <b>${esc(l0.invoice_no)}</b> · ` : ''}for ${esc(areaName(l0.warehouse_id))} · given ${hm(l0.assigned_at)}</div>
         ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)}</span>`)).join('')}
         ${office && (l0.pk_log || []).length ? `<div class="muted small">${l0.pk_log.map((g) => `${hm(g.at)} ${esc(g.action)}${g.from ? ` from ${esc(g.from)}` : ''}${g.to ? ` to ${esc(g.to)}` : ''}${g.note ? ` (${esc(g.note)})` : ''} — ${esc(g.by || '')}`).join('<br>')}</div>` : ''}
+        ${l0.o_reached_at ? `<div class="note small">📍 Reached ${hm(l0.o_reached_at)} · waiting ${dur(minsSince(l0.o_reached_at))}</div>` : ''}
         <div class="ofoot row wrap">${office ? `<button class="btn" data-re="${id}">${none ? 'Reassign' : 'Change delivery boy'}</button>`
           : `<button class="btn" data-gb="${id}">Can't pick up — give back</button>`}
-          ${none ? '' : `<button class="btn primary" data-pk="${id}">Picked up</button>`}</div></div>` : ''}
+          ${none ? '' : !l0.o_reached_at && !office ? `<button class="btn primary" data-rch="${id}">📍 Reached distributor</button>` : `<button class="btn primary" data-pk="${id}">Picked up</button>`}</div></div>` : ''}
     </div>`;
   }).join('');
   $$('[data-tog]', el).forEach((h) => (h.onclick = () => { const id = Number(h.dataset.tog); openPk.has(id) ? openPk.delete(id) : openPk.add(id); pickupList(el, lines, reload, { office }); }));
+  $$('[data-rch]', el).forEach((b) => (b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Saving…';
+    try { await call('ops_reached', { p_pickup: Number(b.dataset.rch), p_loc: await getLoc() }); toast('Reached — tap "Picked up" when you get the medicines'); reload(); }
+    catch (e) { toast(e.message, 'error'); b.disabled = false; }
+  }));
   $$('[data-pk]', el).forEach((b) => (b.onclick = () => pickedDialog(groups.get(Number(b.dataset.pk)), Number(b.dataset.pk), reload)));
   $$('[data-gb]', el).forEach((b) => (b.onclick = () => {
     const w = modal(`<h3>Can't pick up?</h3><p class="small">It goes back to the manager to give to someone else.</p>
@@ -217,18 +280,27 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
 
 // medicines picked up and being carried to the warehouse (stage 6, not yet checked)
 function carryList(el, lines, reload, { office = false } = {}) {
-  const sel = lines.filter((l) => l.status === 'open' && l.stage === 6 && l.pickup_id && l.carrier_id && (office || String(l.carrier_id) === String(ops.me.id)));
+  const sel = lines.filter((l) => l.status === 'open' && l.stage === 6 && l.pickup_id && l.carrier_id && !l.o_wh_received_at && (office || String(l.carrier_id) === String(ops.me.id)));
   if (!sel.length) { el.innerHTML = `<p class="muted small">${office ? 'Nobody is carrying medicines right now.' : 'You are not carrying anything.'}</p>`; return; }
   const groups = groupBy(sel, 'pickup_id');
   const byCarrier = groupBy([...groups.values()].map((ls) => ls[0]), 'carrier_id');
   el.innerHTML = [...byCarrier.entries()].map(([cid, firsts]) => `<div class="ocard carry">
       ${office ? `<div class="ohead"><b>${esc(firsts[0].carrier_name || '')}</b><span class="muted small">carrying ${firsts.length} pickup(s)</span></div>` : ''}
-      ${firsts.map((l0) => `<label class="oline"><input type="checkbox" class="hc" value="${l0.pickup_id}" ${l0.handover_to ? 'disabled' : 'checked'}>
+      ${firsts.map((l0) => `<label class="oline"><input type="checkbox" class="hc" value="${l0.pickup_id}" ${l0.handover_to || l0.o_wh_handover_at ? 'disabled' : 'checked'}>
         <div class="oname"><b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')} · ${groups.get(l0.pickup_id).length} med(s) · picked ${hm(l0.pk_picked_at)}${l0.pk_picked_by && l0.pk_picked_by !== l0.carrier_name ? ` by ${esc(l0.pk_picked_by)}` : ''}</span>
           ${l0.handover_to ? `<div class="chip warn small">Waiting for ${esc(l0.handover_name)} to accept</div> <button class="btn ghost small" data-hx="${l0.pickup_id}">Cancel</button>` : ''}
-          ${l0.handover_refused ? `<div class="chip bad small">${esc(l0.handover_refused)}</div>` : ''}</div></label>`).join('')}
-      <div class="ofoot row wrap"><select class="hto"><option value="">Hand over to…</option>${pilotOpts(cid)}</select>
-        <button class="btn primary" data-ho="${cid}">🤝 Hand over ticked</button></div></div>`).join('');
+          ${l0.handover_refused ? `<div class="chip bad small">${esc(l0.handover_refused)}</div>` : ''}
+          ${l0.o_wh_handover_at ? `<div class="chip ok small">Given to warehouse ${hm(l0.o_wh_handover_at)} — waiting for them to tap Received</div>` : ''}</div></label>`).join('')}
+      <div class="ofoot row wrap"><button class="btn primary" data-wh="${cid}">🏬 Handed to warehouse</button>
+        <select class="hto"><option value="">Hand over to…</option>${pilotOpts(cid)}</select>
+        <button class="btn" data-ho="${cid}">🤝 Hand over ticked</button></div></div>`).join('');
+  $$('[data-wh]', el).forEach((b) => (b.onclick = async () => {
+    const ids = $$('.hc:checked', b.closest('.ocard')).map((c) => Number(c.value));
+    if (!ids.length) return toast('Tick the pickups you gave to the warehouse', 'error');
+    b.disabled = true; b.textContent = 'Saving…';
+    try { await call('ops_wh_handover', { p_pickups: ids, p_loc: await getLoc() }); toast('Saved — the warehouse must tap Received'); reload(); }
+    catch (e) { toast(e.message, 'error'); b.disabled = false; }
+  }));
   $$('[data-ho]', el).forEach((b) => (b.onclick = async () => {
     const card = b.closest('.ocard'), to = $('.hto', card).value;
     const ids = $$('.hc:checked', card).map((c) => Number(c.value));
@@ -264,6 +336,7 @@ function pickedDialog(ls, pickupId, reload) {
     <p class="muted small">How many did you get? Change the number if the distributor gave less (0 = not given).</p>
     ${ls.map((l) => `<div class="oline"><div class="oname">${esc(l.item_name)} <span class="muted small">${esc(l.pack || '')}</span></div>
       <input type="number" min="0" step="1" class="got" data-id="${l.id}" value="${Number(l.qty) || 1}" style="width:70px"></div>`).join('')}
+    <p class="muted small">Less than ordered? The rest goes back to the purchase team at once to order from another distributor.</p>
     <label class="field"><span>Bill photo (optional)</span><input type="file" id="bill" accept="image/*" capture="environment"></label>
     <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Done — going to the warehouse</button></div></div>`;
   document.body.appendChild(wrap);
@@ -274,10 +347,10 @@ function pickedDialog(ls, pickupId, reload) {
     const btn = ev.target; btn.disabled = true; btn.textContent = 'Saving…';
     try {
       const f = $('#bill', wrap).files[0];
-      const bill = f ? await uploadImage(f, 'bills') : null;
+      const [bill, loc] = await Promise.all([f ? uploadImage(f, 'bills') : null, getLoc()]);
       const got = Object.fromEntries($$('.got', wrap).map((i) => [i.dataset.id, i.value === '' ? null : Number(i.value)]));
-      await call('ops_picked', { p_pickup: pickupId, p_got: got, p_bill: bill });
-      wrap.remove(); toast('Picked up — the warehouse will check it'); reload();
+      await call('ops_picked', { p_pickup: pickupId, p_got: got, p_bill: bill, p_loc: loc });
+      wrap.remove(); toast('Picked up — take it to the warehouse'); reload();
     } catch (err) { toast(err.message, 'error'); btn.disabled = false; btn.textContent = 'Done — going to the warehouse'; }
   };
 }
@@ -341,21 +414,20 @@ export async function drawPilot(el) {
   }, 30000);
 }
 
-const STORE_TABS = [['wh', 'To check', 6], ['call', 'Call customer', 8], ['disp', 'Hand over', 9], ['wait', 'Waiting', 7], ['handed', 'Done today', 10]];
-let storeTab = 'wh', storeArea = '';
+const STORE_TABS = [['recv', 'Receive bill'], ['bill', 'Rio entry'], ['put', 'Put away'], ['call', 'Call customer'], ['wait', 'Waiting'], ['done', 'Done today']];
+let storeTab = 'recv', storeArea = '';
 export async function drawStore(el) {
   const office = isOffice();
   if (role() === 'store' && !ops.me.area) { el.innerHTML = '<div class="card note warn">Admin has not set your area yet. Ask Admin to choose your area in the Users screen.</div>'; return; }
   const lines = await loadBoard(office ? storeArea : null, 0);
-  const n = (st) => lines.filter((l) => l.status === 'open' && l.stage === st).length + (st === 10 ? lines.filter((l) => l.status === 'done' && l.dispatched_at).length : 0);
+  const n = (k) => { const ls = lines.filter((l) => storeIn(l, k)); return ['recv', 'bill', 'put'].includes(k) ? new Set(ls.map((l) => l.place_id)).size : new Set(ls.map((l) => `${l.warehouse_id}|${l.order_no}`)).size; };
   el.innerHTML = `<div class="ohdr"><h2>${office ? 'Store' : esc(areaName(ops.me.area))}</h2>
       ${office ? `<select id="sa"><option value="">All areas</option>${ops.warehouses.map((w) => opt(w.id, w.name, storeArea)).join('')}</select>` : ''}
       <button class="btn ghost small" id="rf">Refresh</button></div>
-    <div class="tabs2">${STORE_TABS.map(([k, l, st]) => `<button class="${storeTab === k ? 'on' : ''}" data-t="${k}">${l} <b>${n(st)}</b></button>`).join('')}</div>
+    <div class="tabs2">${STORE_TABS.map(([k, l]) => `<button class="${storeTab === k ? 'on' : ''}" data-t="${k}">${l} <b>${n(k)}</b></button>`).join('')}</div>
     <div id="sl"></div>`;
   $('#rf', el).onclick = () => drawStore(el);
   if ($('#sa', el)) $('#sa', el).onchange = (e) => { storeArea = e.target.value; drawStore(el); };
   $$('.tabs2 button', el).forEach((b) => (b.onclick = () => { storeTab = b.dataset.t; drawStore(el); }));
-  const list = storeTab === 'handed' ? lines.map((l) => (l.dispatched_at ? { ...l, status: 'open', stage: 10 } : l)) : lines;
-  storeList($('#sl', el), list, storeTab, () => drawStore(el));
+  storeList($('#sl', el), lines, storeTab, () => drawStore(el));
 }

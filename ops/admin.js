@@ -120,8 +120,11 @@ export async function drawProofs(el) {
 
 // ---------------- settings (Admin) ----------------
 const TKEYS = [['order', 'Place order (after it comes in)'], ['inform', 'Tell customer about a short'],
-  ['pickup', 'Picked up / delivered (after order)'], ['arrival', 'Warehouse check (after pickup)'], ['call', 'Call customer (after ready)'],
-  ['dispatch', 'Hand to pickers (after call)'], ['not_billed', 'Flag "not billed in Rio" after hand-over']];
+  ['reach', 'Delivery boy reaches distributor (after order)'], ['wait', 'Waiting at distributor (reached → picked up)'],
+  ['pickup', 'Picked up (after order, total)'], ['crosscheck', 'Purchase cross-check (after pickup)'],
+  ['carry', 'Carry to warehouse (after pickup)'], ['receive', 'Warehouse receives bill (after hand-over)'],
+  ['arrival', 'Distributor-direct bill received (after order)'], ['bill', 'Bill entered in Rio (after received)'],
+  ['putaway', 'Put away (after Rio entry)'], ['call', 'Call customer (after ready)']];
 export async function drawSettings(el) {
   const s = ops.settings, t = s.targets || {}, ph = s.store_phone || {};
   el.innerHTML = `<div class="ohdr"><h2>Settings</h2></div>
@@ -143,7 +146,7 @@ export async function drawSettings(el) {
     try { await call('ops_save_setting', { p_key: key, p_value: value }); ops.settings[key] = value; toast('Saved'); }
     catch (e) { toast(e.message, 'error'); }
   };
-  $('#st', el).onclick = () => save('targets', Object.fromEntries($$('[data-t]', el).map((i) => [i.dataset.t, Number(i.value) || 60])));
+  $('#st', el).onclick = () => save('targets', { ...t, ...Object.fromEntries($$('[data-t]', el).map((i) => [i.dataset.t, Number(i.value) || 60])) });
   $('#sg', el).onclick = () => $('#gl', el).value && save('go_live', $('#gl', el).value);
   $('#sw', el).onclick = () => save('wa_some', $('#w1', el).value).then(() => save('wa_all', $('#w2', el).value));
   $('#sp', el).onclick = () => save('store_phone', Object.fromEntries($$('[data-ph]', el).map((i) => [i.dataset.ph, i.value.trim()])));

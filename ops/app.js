@@ -1,4 +1,4 @@
-// Arrangement app: customer orders to arrange, from the Rio list until handed to the picker team.
+// Rio Purchase App: customer orders to arrange, from the Rio list until the customer confirms on the call.
 // Same login as the purchase app (same site, same Supabase project).
 import { sb, configured, state } from '../js/db.js';
 import { esc, $, $$, toast } from '../js/ui.js';
@@ -7,6 +7,8 @@ import { drawBoard, drawShortScreen } from './board.js';
 import { drawPlace } from './place.js';
 import { drawPilot, drawStore } from './field.js';
 import { drawUpload, drawPerf, drawProofs, drawSettings } from './admin.js';
+import { drawTracker } from './tracker.js';
+import { drawActivity } from './activity.js';
 
 const app = $('#app');
 const ROLE = { admin: 'Admin', manager: 'Manager', purchase: 'Purchase', pilot: 'Pilot', store: 'Store team' };
@@ -14,12 +16,14 @@ const ROLE = { admin: 'Admin', manager: 'Manager', purchase: 'Purchase', pilot: 
 // screens: [key, label, icon, roles, draw]
 const SCREENS = [
   ['place', 'Place order', '🛒', ['admin', 'manager', 'purchase'], drawPlace],
+  ['tracker', 'Tracker', '📋', ['admin', 'manager', 'purchase'], drawTracker],
   ['short', 'Short', '⚠', ['admin', 'manager', 'purchase'], drawShortScreen],
   ['board', 'Board', '▦', ['admin', 'manager', 'purchase'], drawBoard],
   ['pickups', 'Pickups', '🛵', ['admin', 'manager', 'purchase', 'pilot'], drawPilot],
   ['store', 'Store', '✔', ['admin', 'manager', 'purchase', 'store'], drawStore],
   ['upload', 'Upload', '⇪', ['admin', 'manager', 'purchase', 'store'], drawUpload],
   ['perf', 'Score', '★', ['admin', 'manager', 'purchase', 'pilot', 'store'], drawPerf],
+  ['activity', 'Activity', '⏱', ['admin', 'manager'], drawActivity],
   ['proofs', 'Proofs', '🖼', ['admin', 'manager'], drawProofs],
   ['settings', 'Settings', '⚙', ['admin'], drawSettings],
 ];
@@ -96,7 +100,7 @@ let current = null;
 async function route() {
   if (!ops.me || !$('#page')) return;
   const s = mine();
-  const def = role() === 'pilot' ? 'pickups' : role() === 'store' ? 'store' : 'place';
+  const def = role() === 'pilot' ? 'pickups' : role() === 'store' ? 'store' : ['admin', 'manager'].includes(role()) ? 'tracker' : 'place';
   const key = location.hash.replace(/^#\/?/, '').split('?')[0] || def;
   const scr = s.find((x) => x[0] === key) || s.find((x) => x[0] === def) || s[0];
   $$('.onav a, .obottom a').forEach((a) => a.classList.toggle('on', a.dataset.k === scr[0]));

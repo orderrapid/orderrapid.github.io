@@ -2,19 +2,20 @@
 import { esc, $, $$, toast, fmtNum } from '../js/ui.js';
 import { ops, areaName, distName, byOrder, waitInfo, lateBy, attention, medList, waLink, telLink, fillTemplate,
   call, opt, uploadImage, VIA, hm, dur, minsSince } from './lib.js';
-import { loadBoard, orderHead, lineRow, timeChip, wireMore, storeList, pickupList } from './field.js';
+import { loadBoard, orderHead, lineRow, timeChip, wireMore, storeList, storeIn, pickupList } from './field.js';
 
 const CHIPS = [
   ['attn', 'Needs attention'], ['place', 'Place order'], ['short', 'Short — tell customer'],
-  ['pilot', 'With delivery boy'], ['wh', 'Warehouse check'], ['wait', 'Waiting other meds'],
-  ['call', 'Call customer'], ['disp', 'Hand to pickers'], ['handed', 'Handed today'],
+  ['pilot', 'With delivery boy'], ['recv', 'Warehouse receive'], ['bill', 'Rio entry'], ['put', 'Put away'], ['wait', 'Waiting other meds'],
+  ['call', 'Call customer'], ['done', 'Done today'],
 ];
+const STORE_CHIPS = ['recv', 'bill', 'put', 'wait', 'call', 'done'];
 const F = { area: '', chip: 'attn', q: '' };
 const inChip = (l, c) => {
   if (c === 'attn') return attention(l).length > 0 && ['open', 'short'].includes(l.status);
   if (c === 'short') return l.status === 'short' && (!l.informed_at || l.proof_status === 'rejected');
-  if (c === 'handed') return !!l.dispatched_at;
-  const st = { place: 3, pilot: 5, wh: 6, wait: 7, call: 8, disp: 9 }[c];
+  if (STORE_CHIPS.includes(c)) return storeIn(l, c);
+  const st = { place: 3, pilot: 5 }[c];
   return l.status === 'open' && l.stage === st;
 };
 
@@ -40,10 +41,7 @@ export async function drawBoard(el) {
   $$('.chips2 button', el).forEach((b) => (b.onclick = () => { if (b.dataset.c === 'place') { location.hash = '#/place'; return; } F.chip = b.dataset.c; drawBoard(el); }));
   const box = $('#bl', el), reload = () => drawBoard(el);
   const sel = lines.filter((l) => inChip(l, F.chip));
-  if (['wh', 'wait', 'call', 'disp', 'handed'].includes(F.chip)) {
-    const ls = F.chip === 'handed' ? lines.map((l) => (l.dispatched_at ? { ...l, status: 'open', stage: 10 } : l)) : lines;
-    return storeList(box, ls, F.chip, reload);
-  }
+  if (STORE_CHIPS.includes(F.chip)) return storeList(box, lines, F.chip, reload);
   if (F.chip === 'pilot') return pickupList(box, lines, reload, { office: true });
   if (!sel.length) { box.innerHTML = `<p class="empty">${F.chip === 'attn' ? 'Nothing needs attention 👍' : 'Nothing here right now.'}</p>`; return; }
   ({ attn: drawAttn, short: drawShort })[F.chip](box, sel, lines, reload);
@@ -127,7 +125,7 @@ function drawAttn(box, sel, all, reload) {
   box.innerHTML = sortOrders(byOrder(sel)).map((o) => {
     const noReply = o.lines.filter((l) => l.status === 'short' && l.customer_reply === 'no_reply' && l.informed_at);
     const rejected = o.lines.filter((l) => l.status === 'short' && l.proof_status === 'rejected');
-    const gone = o.lines.filter((l) => !l.in_rio && l.stage < 10);
+    const gone = o.lines.filter((l) => !l.in_rio && l.stage < 9);
     return `<div class="ocard">${orderHead(o)}
       ${o.lines.map((l) => lineRow(l, `<span class="muted small">${esc(waitInfo(l).label)}</span>`)).join('')}
       <div class="ofoot row wrap">

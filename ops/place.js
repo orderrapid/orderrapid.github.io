@@ -1,6 +1,6 @@
 // Place order: call one distributor, tick what he has, place one order. Placed lines leave the list.
 import { esc, $, $$, toast, fmtNum, confirmBox } from '../js/ui.js';
-import { ops, areaName, call, opt, VIA, hm, dur, minsSince, promise, lateBy, attention, waLink } from './lib.js';
+import { ops, areaName, call, opt, VIA, hm, dur, minsSince, promise, lateBy, attention, waLink, fileUrl, target } from './lib.js';
 import { loadBoard } from './field.js';
 import { notifyOrders } from './notify.js';
 
@@ -30,9 +30,21 @@ export async function drawPlace(el) {
   const pilots = ops.pilots.slice().sort((a, b) => (String(b.area) === S.area) - (String(a.area) === S.area));
   if (!S.pilot && pilots[0] && String(pilots[0].area) === S.area) S.pilot = pilots[0].id;
   const shortN = all.filter((l) => l.status === 'short' && (!l.informed_at || l.proof_status === 'rejected')).length;
+  // picked up by a delivery boy, not yet cross-checked by the purchase team
+  const xc = new Map();
+  all.filter((l) => l.place_id && l.pk_picked_at && !l.o_crosscheck_at && l.status !== 'cancelled' && minsSince(l.pk_picked_at) < 2880)
+    .forEach((l) => { if (!xc.has(l.place_id)) xc.set(l.place_id, []); xc.get(l.place_id).push(l); });
 
   el.innerHTML = `
     <div class="ohdr"><h2>Place order</h2>${shortN ? `<a class="btn ghost small" href="#/short">Short — tell customer (${shortN})</a>` : ''}<button class="btn ghost small" id="rf">Refresh</button></div>
+    ${xc.size ? `<div class="ocard xcheck"><div class="ohead"><b>Cross-check — picked up (${xc.size})</b><span class="muted small">check the bill / qty; anything less is already back in the list below</span></div>
+      ${[...xc.values()].map((ls) => { const l0 = ls[0], m = minsSince(l0.pk_picked_at), sh = ls.filter((l) => l.pickup_short);
+        return `<div class="oline"><div class="oname"><b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')} · ${esc(areaName(l0.warehouse_id))} · ${esc(l0.pk_picked_by || '')} picked ${hm(l0.pk_picked_at)} · ${ls.length} med(s)</span>
+          ${sh.map((l) => `<div class="chip warn small">${esc(l.item_name)}: got ${fmtNum(l.picked_qty)} of ${fmtNum(Number(l.qty) + Number(l.pickup_short))}</div>`).join('')}
+          <div class="muted small">${ls.map((l) => `${esc(l.item_name)} ×${fmtNum(l.picked_qty ?? l.qty)}`).join(', ')}</div></div>
+          <div class="oact">${m > target('crosscheck') ? `<span class="chip bad">Late ${dur(m - target('crosscheck'))}</span>` : `<span class="chip">${dur(m)}</span>`}
+            ${l0.bill_path ? `<button class="btn ghost small" data-bp="${esc(l0.bill_path)}">Bill photo</button>` : ''}
+            <button class="btn small" data-xc="${l0.place_id}">✔ Checked OK</button></div></div>`; }).join('')}</div>` : ''}
     <div class="pfilters">
       <label class="field"><span>Order date</span><input type="date" id="fo" value="${S.odate}"></label>
       <label class="field"><span>Scheduled date</span><select id="fs"><option value="">All</option>${[...new Set(lines.filter((l) => String(l.warehouse_id) === S.area && l.scheduled_at).map((l) => ist(l.scheduled_at)))].sort().map((x) => opt(x, x.split('-').reverse().join('-'), S.sdate)).join('')}${opt('none', 'Unscheduled', S.sdate)}</select></label>
@@ -126,6 +138,8 @@ export async function drawPlace(el) {
     if (v.startsWith('p:')) { S.deliv = 'pilot'; S.pilot = v.slice(2); } else S.deliv = v;
     redraw();
   };
+  $$('[data-xc]', el).forEach((b) => (b.onclick = async () => { try { await call('ops_crosscheck', { p_order: Number(b.dataset.xc) }); toast('Cross-checked'); redraw(); } catch (e) { toast(e.message, 'error'); } }));
+  $$('[data-bp]', el).forEach((b) => (b.onclick = async () => { const u = await fileUrl(b.dataset.bp); if (u) window.open(u, '_blank'); else toast('Photo not found', 'error'); }));
   $$('[data-wa]', el).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); notifyOrders([Number(b.dataset.wa)], { again: true }); }));
   $$('.prow', el).forEach((r) => (r.onclick = () => { S.openRow = S.openRow === Number(r.dataset.o) ? null : Number(r.dataset.o); redraw(); }));
   if ($('#mshort', el)) $('#mshort', el).onclick = async () => {
