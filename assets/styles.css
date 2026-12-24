@@ -276,3 +276,13 @@ a.medlink:hover { color: var(--accent, #1f6f5c); }
 .stat-btn.on { border-color: var(--brand); }
 tr.saved td { background: #e8f6ee; transition: background .3s; }
 select.breason.empty, select.btype.empty { border-color: var(--warn); background: var(--warn-soft); }
+/* update 45: type the order qty */
+.tbl.order tr.typed td{background:#ecfdf5}
+.tbl.order tr.qdiff td{background:#f0fdf4}
+.tbl.order tr.qwarn td{background:#fff7ed}
+.tbl.order tr.qwarn input.qty{border-color:#ea580c;box-shadow:0 0 0 2px #fdba7455}
+.tbl.order td.sugg{color:#555}
+.tbl.order input.qty{width:74px}
+.qnote{color:#666;white-space:nowrap}.qwarn .qnote{color:#c2410c;font-weight:600}
+.setall.calling{background:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;padding:4px 8px;display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+.setall.calling select.empty{border-color:#f59e0b}
