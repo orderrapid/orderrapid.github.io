@@ -132,6 +132,77 @@ export function storeList(el, lines, mode, reload) {
   wireMore(el, lines, reload);
 }
 
+// bill no (compulsory) + cartons, asked right after the photo
+function billNoBox(pre, cartons) {
+  return new Promise((res) => {
+    const w = modal(`<h3>Bill details</h3>
+      <label class="field"><span>Bill no (as printed on the bill)</span><input id="bn" value="${esc(pre)}" autocomplete="off"></label>
+      ${cartons ? '<label class="field"><span>Cartons / bags (optional)</span><input id="bc" type="number" min="0" step="1" inputmode="numeric"></label>' : ''}
+      <p class="muted small">The bill no is matched with the Rio purchase file (GRN).</p>
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save — received now</button></div>`);
+    setTimeout(() => $('#bn', w)?.focus(), 50);
+    w.onclick = (ev) => {
+      const x = ev.target.closest('[data-x]')?.dataset.x;
+      if (ev.target === w || x === 'no') { w.remove(); return res(null); }
+      if (x !== 'yes') return;
+      const bill = $('#bn', w).value.trim();
+      if (!bill.replace(/[^A-Za-z0-9]/g, '')) return toast('Type the bill no from the bill', 'error');
+      const c = cartons ? Math.round(Number($('#bc', w).value) || 0) : null;
+      w.remove(); res({ bill, cartons: c });
+    };
+  });
+}
+
+// regular stock bills delivered by the distributor: expected → receive (photo + bill no) → put away
+export async function stockList(el, area, reload) {
+  const d = await call('stock_store', { p_wh: area ? Number(area) : null });
+  const open = d.bills.filter((b) => !b.put_away_at), done = d.bills.filter((b) => b.put_away_at);
+  const office = isOffice();
+  el.innerHTML = `<h3 class="sub">Put away (${open.length})</h3>
+    ${open.map((b) => { const m = minsSince(b.received_at);
+      return `<div class="ocard"><div class="ohead"><div><b>${esc(b.dist || '')}</b> <span class="muted small">Bill ${esc(b.bill_no)} · ${esc(areaName(b.warehouse_id))}</span></div>
+        <span class="chip ${m > target('sputaway') + target('grn') ? 'bad' : ''}">${dur(m)}</span></div>
+        <div class="muted small" style="padding:0 12px">Received ${hm(b.received_at)} by ${esc(b.received_by || '')}${b.cartons ? ` · ${b.cartons} carton(s)` : ''}${b.orders ? ` · PO ${esc(b.orders)}` : ''}
+          · ${b.grn_at ? `<span class="ok-text">GRN in Rio ${hm(b.grn_at)}</span>` : '<span class="warn-text">GRN not seen yet</span>'}${b.photo_age > 300 ? ' · <span class="bad-text">⚠ old photo</span>' : ''}</div>
+        <div class="ofoot"><button class="btn primary wide" data-sput="${b.id}">✔ Put away done</button></div></div>`; }).join('') || '<p class="empty">Nothing to put away.</p>'}
+    <h3 class="sub">Expected from distributors (${d.expected.length})</h3>
+    ${d.expected.map((x) => `<div class="ocard"><div class="ohead"><div><b>${esc(x.dist || '')}</b> <span class="muted small">${esc(areaName(x.warehouse_id))}</span></div>
+        ${x.due ? `<span class="chip ${Date.parse(x.due) < Date.now() ? 'bad' : ''}">${Date.parse(x.due) < Date.now() ? 'Late' : 'Due'} ${hm(x.due)}</span>` : ''}</div>
+      <div class="muted small" style="padding:0 12px">${x.orders} order(s) · ${fmtNum(x.meds)} medicines · ordered ${hm(x.first_at)} by ${esc(x.by || '')}</div>
+      <div class="ofoot"><label class="btn primary wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="${x.distributor_id}" data-wh="${x.warehouse_id}" hidden></label></div></div>`).join('') || '<p class="empty">No open order waiting for delivery.</p>'}
+    <div class="ocard"><div class="ohead"><b>Bill from another distributor</b></div>
+      <div class="ofoot"><input id="sod" list="sodl" placeholder="Distributor name"><datalist id="sodl">${ops.distributors.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
+        ${office || !ops.me.area ? `<select id="sow">${ops.warehouses.map((w) => opt(w.id, w.name, area)).join('')}</select>` : ''}
+        <label class="btn wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="other" hidden></label></div></div>
+    <h3 class="sub">Put away today (${done.length})</h3>
+    ${done.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Distributor</th><th>Bill</th><th>Received</th><th>GRN</th><th>Put away</th></tr>
+      ${done.map((b) => `<tr><td>${esc(b.dist || '')}</td><td>${esc(b.bill_no)}</td><td>${hm(b.received_at)} ${esc(b.received_by || '')}</td><td>${b.grn_at ? hm(b.grn_at) : '—'}</td><td>${hm(b.put_away_at)} ${esc(b.put_away_by || '')}</td></tr>`).join('')}</table></div>` : '<p class="muted small">None yet.</p>'}`;
+  $$('[data-sput]', el).forEach((b) => (b.onclick = async () => {
+    try { await call('stock_put_away', { p_bill: Number(b.dataset.sput) }); toast('Put away'); reload(); } catch (e) { toast(e.message, 'error'); }
+  }));
+  $$('[data-srcv]', el).forEach((inp) => (inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    let dist = inp.dataset.srcv, wh = inp.dataset.wh;
+    if (dist === 'other') {
+      const n = ($('#sod', el).value || '').trim().toLowerCase(), dd = ops.distributors.find((x) => x.name.toLowerCase() === n);
+      if (!dd) { inp.value = ''; return toast('Choose the distributor from the list first', 'error'); }
+      dist = dd.id; wh = $('#sow', el)?.value || ops.me.area || area;
+    }
+    if (!wh) { inp.value = ''; return toast('Choose the area', 'error'); }
+    const age = Math.max(0, Math.round((Date.now() - (f.lastModified || Date.now())) / 1000));
+    const got = await billNoBox('', true);
+    if (!got) { inp.value = ''; return; }
+    const lab = inp.closest('label'); lab.classList.add('busy'); lab.firstChild.textContent = 'Saving… ';
+    try {
+      const [path, loc] = await Promise.all([uploadImage(f, 'whbills'), getLoc(5000)]);
+      await call('stock_receive', { p_wh: Number(wh), p_dist: Number(dist), p_bill: got.bill, p_photo: path, p_age: age, p_loc: loc, p_cartons: got.cartons });
+      toast(age > 300 ? '⚠ Received — but the photo was not taken just now (it is marked)' : 'Received — put it away, then tap Put away');
+      reload();
+    } catch (e) { toast(e.message, 'error'); reload(); }
+  }));
+  return { put: open.length };
+}
+
 // warehouse: one card per distributor bill (= one placed order)
 function billList(el, sel, mode, lines, reload) {
   const pri = (l) => (whStep(l).key === 'carry' ? 2 : l.o_wh_handover_at ? 0 : 1);   // handed over first, still on the way last
@@ -156,10 +227,13 @@ function billList(el, sel, mode, lines, reload) {
   $$('[data-rcv]', el).forEach((inp) => (inp.onchange = async () => {
     const f = inp.files[0]; if (!f) return;
     const age = Math.max(0, Math.round((Date.now() - (f.lastModified || Date.now())) / 1000));
+    const l0 = byPlace(inp.dataset.rcv)[0] || {};
+    const got = await billNoBox(l0.invoice_no || '', false);
+    if (!got) { inp.value = ''; return; }
     const lab = inp.closest('label'); lab.classList.add('busy'); lab.firstChild.textContent = 'Saving… ';
     try {
       const [path, loc] = await Promise.all([uploadImage(f, 'whbills'), getLoc(5000)]);
-      await call('ops_wh_receive', { p_order: Number(inp.dataset.rcv), p_photo: path, p_age: age, p_loc: loc });
+      await call('ops_wh_receive', { p_order: Number(inp.dataset.rcv), p_photo: path, p_age: age, p_loc: loc, p_bill: got.bill });
       toast(age > 300 ? '⚠ Received — but the photo was not taken just now (it is marked)' : 'Received');
       reload();
     } catch (e) { toast(e.message, 'error'); reload(); }
@@ -410,17 +484,21 @@ export async function drawPilot(el) {
   clearInterval(pilotPoll);
   if (!office) pilotPoll = setInterval(() => {
     if (!el.isConnected) return clearInterval(pilotPoll);
-    if (document.visibilityState === 'visible' && !document.querySelector('.modal-wrap')) drawPilot(el);
+    // don't wipe what he is choosing: skip while a box is in use or a hand-over person is chosen
+    const busy = document.activeElement?.matches('input,select,textarea') || $$('.hto', el).some((s) => s.value);
+    if (document.visibilityState === 'visible' && !document.querySelector('.modal-wrap') && !busy) drawPilot(el);
   }, 30000);
 }
 
-const STORE_TABS = [['recv', 'Receive bill'], ['bill', 'Rio entry'], ['put', 'Put away'], ['call', 'Call customer'], ['wait', 'Waiting'], ['done', 'Done today']];
+const STORE_TABS = [['recv', 'Receive bill'], ['bill', 'Rio entry'], ['put', 'Put away'], ['call', 'Call customer'], ['stock', 'Stock bills'], ['wait', 'Waiting'], ['done', 'Done today']];
 let storeTab = 'recv', storeArea = '';
 export async function drawStore(el) {
   const office = isOffice();
   if (role() === 'store' && !ops.me.area) { el.innerHTML = '<div class="card note warn">Admin has not set your area yet. Ask Admin to choose your area in the Users screen.</div>'; return; }
   const lines = await loadBoard(office ? storeArea : null, 0);
-  const n = (k) => { const ls = lines.filter((l) => storeIn(l, k)); return ['recv', 'bill', 'put'].includes(k) ? new Set(ls.map((l) => l.place_id)).size : new Set(ls.map((l) => `${l.warehouse_id}|${l.order_no}`)).size; };
+  let stockN = '';
+  try { const sd = await call('stock_store', { p_wh: office && storeArea ? Number(storeArea) : null }); stockN = sd.bills.filter((b) => !b.put_away_at).length + sd.expected.length; } catch { /* shown in tab */ }
+  const n = (k) => { if (k === 'stock') return stockN; const ls = lines.filter((l) => storeIn(l, k)); return ['recv', 'bill', 'put'].includes(k) ? new Set(ls.map((l) => l.place_id)).size : new Set(ls.map((l) => `${l.warehouse_id}|${l.order_no}`)).size; };
   el.innerHTML = `<div class="ohdr"><h2>${office ? 'Store' : esc(areaName(ops.me.area))}</h2>
       ${office ? `<select id="sa"><option value="">All areas</option>${ops.warehouses.map((w) => opt(w.id, w.name, storeArea)).join('')}</select>` : ''}
       <button class="btn ghost small" id="rf">Refresh</button></div>
@@ -429,5 +507,6 @@ export async function drawStore(el) {
   $('#rf', el).onclick = () => drawStore(el);
   if ($('#sa', el)) $('#sa', el).onchange = (e) => { storeArea = e.target.value; drawStore(el); };
   $$('.tabs2 button', el).forEach((b) => (b.onclick = () => { storeTab = b.dataset.t; drawStore(el); }));
+  if (storeTab === 'stock') { try { await stockList($('#sl', el), office ? storeArea : ops.me.area, () => drawStore(el)); } catch (e) { $('#sl', el).innerHTML = `<p class="note error">${esc(e.message)}</p>`; } return; }
   storeList($('#sl', el), lines, storeTab, () => drawStore(el));
 }

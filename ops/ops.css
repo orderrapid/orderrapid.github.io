@@ -130,3 +130,9 @@ label.check { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
 .agap.idle{color:#c2410c}.asum{padding:0 12px 4px;color:#444}
 .xcheck{border-color:#f59e0b}.cam{display:block;text-align:center;cursor:pointer}.cam.busy{opacity:.6;pointer-events:none}
 .warn-text{color:#b45309;font-weight:600}.nowrap{white-space:nowrap}
+/* update 44: extra items, stock bills */
+.xadd{position:relative;margin:8px 0}.xadd input{width:100%}
+.xlist{position:absolute;z-index:15;left:0;right:0;background:#fff;border:1px solid #ddd;border-radius:8px;box-shadow:0 6px 20px #0002;max-height:260px;overflow:auto}
+.xlist:empty{display:none}.xopt{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 10px;cursor:pointer}.xopt:hover{background:#f0fdfa}
+.oqty .xq{width:70px}
+.ok-text{color:#15803d}.warn-text{color:#b45309;font-weight:600}

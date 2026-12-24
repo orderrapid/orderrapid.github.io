@@ -124,7 +124,8 @@ const TKEYS = [['order', 'Place order (after it comes in)'], ['inform', 'Tell cu
   ['pickup', 'Picked up (after order, total)'], ['crosscheck', 'Purchase cross-check (after pickup)'],
   ['carry', 'Carry to warehouse (after pickup)'], ['receive', 'Warehouse receives bill (after hand-over)'],
   ['arrival', 'Distributor-direct bill received (after order)'], ['bill', 'Bill entered in Rio (after received)'],
-  ['putaway', 'Put away (after Rio entry)'], ['call', 'Call customer (after ready)']];
+  ['putaway', 'Put away (after Rio entry)'], ['call', 'Call customer (after ready)'],
+  ['grn', 'Stock bill: GRN in Rio (after received)'], ['sputaway', 'Stock bill: put away (after GRN)'], ['eta_hour', '"Same day" means received by this hour (0–23, e.g. 21 = 9 pm)']];
 export async function drawSettings(el) {
   const s = ops.settings, t = s.targets || {}, ph = s.store_phone || {};
   el.innerHTML = `<div class="ohdr"><h2>Settings</h2></div>
@@ -146,7 +147,7 @@ export async function drawSettings(el) {
     try { await call('ops_save_setting', { p_key: key, p_value: value }); ops.settings[key] = value; toast('Saved'); }
     catch (e) { toast(e.message, 'error'); }
   };
-  $('#st', el).onclick = () => save('targets', { ...t, ...Object.fromEntries($$('[data-t]', el).map((i) => [i.dataset.t, Number(i.value) || 60])) });
+  $('#st', el).onclick = () => save('targets', { ...t, ...Object.fromEntries($$('[data-t]', el).map((i) => [i.dataset.t, i.dataset.t === 'eta_hour' ? Math.min(23, Math.max(0, Math.round(Number(i.value) || 21))) : Number(i.value) || 60])) });
   $('#sg', el).onclick = () => $('#gl', el).value && save('go_live', $('#gl', el).value);
   $('#sw', el).onclick = () => save('wa_some', $('#w1', el).value).then(() => save('wa_all', $('#w2', el).value));
   $('#sp', el).onclick = () => save('store_phone', Object.fromEntries($$('[data-ph]', el).map((i) => [i.dataset.ph, i.value.trim()])));

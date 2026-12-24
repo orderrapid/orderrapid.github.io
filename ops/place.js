@@ -4,7 +4,7 @@ import { ops, areaName, call, opt, VIA, hm, dur, minsSince, promise, lateBy, att
 import { loadBoard } from './field.js';
 import { notifyOrders } from './notify.js';
 
-const S = { when: new Date().getHours() >= 20 || new Date().getHours() < 7 ? 'morning' : 'now', area: '', odate: '', sdate: '', via: 'call', dist: '', started: null, tick: new Map(), deliv: 'pilot', pilot: '', porter: '', invoice: '', openRow: null };
+const S = { when: new Date().getHours() >= 20 || new Date().getHours() < 7 ? 'morning' : 'now', area: '', odate: '', sdate: '', via: 'call', dist: '', started: null, tick: new Map(), deliv: 'pilot', pilot: '', porter: '', invoice: '', openRow: null, eta: '', extra: [] };
 let others = {};            // line id → name of who else is ticking it
 let lines = [], timer = null, poll = null;
 
@@ -82,7 +82,11 @@ export async function drawPlace(el) {
     ${d ? `<div class="ocard dcard">
       <div class="ohead"><b>Order to ${esc(d.name)} — ${ticked.length} medicine(s)</b><span class="muted small">${fmtNum(ticked.reduce((s, l) => s + Number(S.tick.get(l.id).qty || 0), 0))} qty</span></div>
       ${ticked.map((l) => `<div class="oline"><div class="oname">${esc(l.order_no)} · ${esc(l.item_name)} <span class="muted small">${esc(l.pack || '')}</span></div><div class="oqty">${fmtNum(S.tick.get(l.id).qty)}</div></div>`).join('') || '<p class="muted small">Tick the medicines he has in the list above.</p>'}
+      ${S.extra.map((x, i) => `<div class="oline"><div class="oname">${esc(x.name)} <span class="muted small">${esc(x.pack || '')}</span> <span class="chip warn small">Extra — minimum order</span></div>
+        <div class="oqty"><input type="number" class="xq" data-i="${i}" min="1" step="1" value="${x.qty}"> <button class="btn ghost small" data-xr="${i}" aria-label="Remove">✕</button></div></div>`).join('')}
+      <div class="xadd"><input id="xs" placeholder="+ Add extra item (for stock) — type medicine name" autocomplete="off"><div id="xl" class="xlist"></div></div>
       <div class="pgrid">
+        <label class="field"><span>Expected delivery</span><select id="pe"><option value="">Choose…</option>${opt('same', 'Same day', S.eta)}${opt('next', 'Next day', S.eta)}</select></label>
         <label class="field"><span>Invoice no / Order ID (optional)</span><input id="pi" value="${esc(S.invoice)}"></label>
         <label class="field"><span>Order via</span><select id="pv">${Object.entries(VIA).filter(([v]) => v !== 'whatsapp').map(([v, l]) => opt(v, l, S.via)).join('')}</select></label>
         <label class="field"><span>Delivery</span><select id="pd">
@@ -136,6 +140,28 @@ export async function drawPlace(el) {
   if ($('#pv', el)) $('#pv', el).onchange = (e) => { S.via = e.target.value; };
   if ($('#pp', el)) $('#pp', el).oninput = (e) => { S.porter = e.target.value; };
   if ($('#pm', el)) $('#pm', el).onchange = (e) => { S.when = e.target.value; };
+  if ($('#pe', el)) $('#pe', el).onchange = (e) => { S.eta = e.target.value; };
+  $$('.xq', el).forEach((i) => (i.onchange = () => { const v = Math.round(Number(i.value)); if (!(v > 0)) { toast('Qty must be more than 0', 'error'); i.value = S.extra[i.dataset.i].qty; return; } S.extra[i.dataset.i].qty = v; }));
+  $$('[data-xr]', el).forEach((b) => (b.onclick = () => { S.extra.splice(Number(b.dataset.xr), 1); redraw(); }));
+  const xs = $('#xs', el);
+  if (xs) xs.oninput = () => {
+    clearTimeout(xs._t);
+    xs._t = setTimeout(async () => {
+      const q = xs.value.trim(), box = $('#xl', el);
+      if (q.length < 2) { box.innerHTML = ''; return; }
+      try {
+        const r = await call('ops_item_search', { p_q: q });
+        if (xs.value.trim() !== q) return;
+        box.innerHTML = r.length ? r.map((x) => `<button class="xopt" data-id="${x.id}" data-n="${esc(x.name)}" data-p="${esc(x.pack || '')}">${esc(x.name)} <span class="muted small">${esc(x.pack || '')}</span></button>`).join('') : '<div class="muted small" style="padding:6px">No medicine found</div>';
+        $$('.xopt', box).forEach((o) => (o.onclick = () => {
+          const id = Number(o.dataset.id);
+          if (S.extra.some((x) => x.item_id === id)) return toast('Already added', 'error');
+          S.extra.push({ item_id: id, name: o.dataset.n, pack: o.dataset.p, qty: 1 }); redraw();
+          setTimeout(() => { const n = document.querySelector('.xq:last-of-type'); const all = document.querySelectorAll('.xq'); all[all.length - 1]?.focus(); all[all.length - 1]?.select(); }, 50);
+        }));
+      } catch (e) { box.innerHTML = `<div class="muted small">${esc(e.message)}</div>`; }
+    }, 250);
+  };
   if ($('#pd', el)) $('#pd', el).onchange = (e) => {
     const v = e.target.value;
     if (v.startsWith('p:')) { S.deliv = 'pilot'; S.pilot = v.slice(2); } else S.deliv = v;
@@ -157,8 +183,10 @@ export async function drawPlace(el) {
     const pick = ticked.map((l) => ({ id: l.id, qty: S.tick.get(l.id).qty, rest: S.tick.get(l.id).rest || null }));
     const miss = ticked.find((l) => l.qty != null && S.tick.get(l.id).qty < Number(l.qty) && !S.tick.get(l.id).rest);
     if (miss) return toast(`${miss.item_name}: choose what to do with the ${fmtNum(miss.qty - S.tick.get(miss.id).qty)} still needed`, 'error');
+    if (!S.eta) return toast('Choose the expected delivery (Same day / Next day)', 'error');
     if (S.deliv === 'pilot' && !S.pilot) return toast('Choose the delivery boy', 'error');
     if (S.deliv === 'porter' && !S.porter.trim()) return toast('Type the porter name / booking', 'error');
+    if (S.extra.length && !ticked.length) return toast('Tick at least one customer medicine', 'error');
     $('#pgo', el).disabled = true;
     const morning = S.deliv !== 'direct' && S.when === 'morning';
     try {
@@ -172,7 +200,11 @@ export async function drawPlace(el) {
             <p class="small">They are unticked. Check the rest and place again.</p>` });
         return redraw();
       }
-      S.tick.clear(); S.invoice = ''; S.porter = ''; S.dist = ''; S.started = null;
+      let ex = null;
+      try { ex = await call('ops_after_place', { p_order: r.order_id, p_eta: S.eta, p_extra: S.extra.map((x) => ({ item_id: x.item_id, qty: x.qty })) }); }
+      catch (e) { toast(`Order placed, but: ${e.message}`, 'error'); }
+      if (ex?.extra) toast(`Placed + ${ex.extra} extra item(s) (PO ${ex.po})`);
+      S.tick.clear(); S.invoice = ''; S.porter = ''; S.dist = ''; S.started = null; S.eta = ''; S.extra = [];
       redraw();
       if (morning) { try { await call('ops_set_morning', { p_order: r.order_id }); } catch (e) { toast(e.message, 'error'); } }
       notifyOrders([r.order_id], { morning });

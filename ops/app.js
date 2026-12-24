@@ -9,6 +9,7 @@ import { drawPilot, drawStore } from './field.js';
 import { drawUpload, drawPerf, drawProofs, drawSettings } from './admin.js';
 import { drawTracker } from './tracker.js';
 import { drawActivity } from './activity.js';
+import { drawStockBills } from './stockbills.js';
 
 const app = $('#app');
 const ROLE = { admin: 'Admin', manager: 'Manager', purchase: 'Purchase', pilot: 'Pilot', store: 'Store team' };
@@ -24,6 +25,7 @@ const SCREENS = [
   ['upload', 'Upload', '⇪', ['admin', 'manager', 'purchase', 'store'], drawUpload],
   ['perf', 'Score', '★', ['admin', 'manager', 'purchase', 'pilot', 'store'], drawPerf],
   ['activity', 'Activity', '⏱', ['admin', 'manager'], drawActivity],
+  ['bills', 'Stock bills', '🧾', ['admin', 'manager', 'purchase'], drawStockBills],
   ['proofs', 'Proofs', '🖼', ['admin', 'manager'], drawProofs],
   ['settings', 'Settings', '⚙', ['admin'], drawSettings],
 ];
