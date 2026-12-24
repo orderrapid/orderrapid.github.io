@@ -69,6 +69,7 @@ export default {
     const localInput = (d) => { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 16); };
     const distChoice = new Map();   // item_id -> distributor chosen on this screen
     const methodChoice = new Map(); // distributor_id -> { m: how the order is placed, note }
+    const delivChoice = new Map();  // distributor_id -> { eta: same|next, delivery, pilot, morning }
     try { more = localStorage.getItem('orderMoreCols') === '1'; } catch { /* ignore */ }
 
     whSel.onchange = () => { rememberWarehouse(whSel.value); extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); load(); };
@@ -521,14 +522,25 @@ export default {
           const groups = byDistributor();
           if (groups.has('')) return toast(`Choose a distributor for ${groups.get('').length} medicine(s) — they are marked in orange`, 'error');
           const again = c.filter((r) => r.orderedToday);
-          // expected delivery per distributor: their usual time, or the overall average, or 24 h
-          const known = Object.values(distTat).map((x) => Number(x.hours));
-          const fallback = known.length ? known.reduce((a, b) => a + b, 0) / known.length : Number(cfg.tat_target_hours || 24);
-          const expected = new Map([...groups.keys()].map((d) => [String(d), localInput(Date.now() + (Number(distTat[d]?.hours) || fallback) * 3600000)]));
+          // expected delivery (Same day / Next day, compulsory) and who brings it, per distributor
+          let pilots = [];
+          try { pilots = (await sb.rpc('ops_pilots').then(check)) || []; } catch { pilots = []; }
+          const wh = Number(whSel.value);
+          const lateNow = new Date().getHours() >= 20;
+          [...groups.keys()].forEach((d) => { if (!delivChoice.has(String(d))) delivChoice.set(String(d), { eta: '', delivery: 'distributor', pilot: '', morning: lateNow }); });
+          const deliv = delivChoice;
+          const pilotOpts = [...pilots].sort((a, b) => (b.area === wh) - (a.area === wh)).map((p) => `<option value="p:${p.id}">Our delivery boy: ${esc(p.name)}${p.area && p.area !== wh ? ` (${esc(warehouseName(p.area))})` : ''}</option>`).join('');
           const onExp = (e) => {
-            if (e.target.matches?.('input.exp-at')) expected.set(e.target.dataset.d, e.target.value);
+            const d = e.target.dataset?.d;
+            if (e.target.matches?.('select.eta')) deliv.get(d).eta = e.target.value;
+            if (e.target.matches?.('select.dlv')) {
+              const v = e.target.value, x = deliv.get(d);
+              if (v.startsWith('p:')) { x.delivery = 'pilot'; x.pilot = v.slice(2); } else { x.delivery = 'distributor'; x.pilot = ''; }
+              const m = e.target.parentElement.querySelector('.mrn'); if (m) m.style.display = x.delivery === 'pilot' ? '' : 'none';
+            }
+            if (e.target.matches?.('input.mrn-c')) deliv.get(d).morning = e.target.checked;
             if (e.target.matches?.('select.meth, input.meth-note')) {
-              const d = e.target.dataset.d, cur = methodChoice.get(d) || {};
+              const cur = methodChoice.get(d) || {};
               if (e.target.matches('select.meth')) {
                 cur.m = e.target.value;
                 const n = e.target.parentElement.querySelector('.meth-note'); if (n) n.style.display = cur.m === 'other' ? '' : 'none';
@@ -540,13 +552,15 @@ export default {
           const ok = await confirmBox({
             title: 'Place these orders?', wide: true,
             html: `<p><b>${fmtNum(c.length)}</b> medicines for <b>${esc(warehouseName(whSel.value))}</b>, split into <b>${groups.size}</b> order(s):</p>
-                   <table class="tbl compact"><tr><th>Distributor</th><th class="num">Medicines</th><th class="num">Strips</th><th>Expected by</th><th>How placed</th></tr>
+                   <table class="tbl compact"><tr><th>Distributor</th><th class="num">Medicines</th><th class="num">Strips</th><th>Expected delivery</th><th>Delivery</th><th>How placed</th></tr>
                    ${[...groups].map(([d, lines]) => `<tr><td>${esc(distName(d))}${distTat[d] ? `<div class="small muted">usually ${fmtH(distTat[d].hours)}</div>` : ''}</td><td class="num">${lines.length}</td>
                    <td class="num">${fmtNum(lines.reduce((a, r) => a + finalQty(r), 0))}</td>
-                   <td><input type="datetime-local" class="exp-at" data-d="${d}" value="${expected.get(String(d))}"></td>
+                   <td><select class="eta" data-d="${d}"><option value="">Choose…</option><option value="same" ${deliv.get(String(d)).eta === 'same' ? 'selected' : ''}>Same day</option><option value="next" ${deliv.get(String(d)).eta === 'next' ? 'selected' : ''}>Next day</option></select></td>
+                   <td><select class="dlv" data-d="${d}"><option value="distributor">Distributor delivers</option>${pilotOpts.replace(`value="p:${deliv.get(String(d)).pilot}"`, `value="p:${deliv.get(String(d)).pilot}" selected`)}</select>
+                     <label class="check small mrn" style="display:${deliv.get(String(d)).delivery === 'pilot' ? '' : 'none'};margin-top:4px"><input type="checkbox" class="mrn-c" data-d="${d}" ${deliv.get(String(d)).morning ? 'checked' : ''}> Pick up tomorrow morning</label></td>
                    <td><select class="meth" data-d="${d}"><option value="">Choose…</option>${METHODS.map(([v, l]) => `<option value="${v}" ${methodChoice.get(String(d))?.m === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
                      <input class="meth-note small" data-d="${d}" placeholder="Other: how?" value="${esc(methodChoice.get(String(d))?.note || '')}" style="display:${methodChoice.get(String(d))?.m === 'other' ? '' : 'none'};margin-top:4px"></td></tr>`).join('')}</table>
-                   <p class="muted small">Change "Expected by" if the distributor tells you a different time. Choose how each order is placed.</p>
+                   <p class="muted small">Choose when the distributor will deliver (Same day = by 9 pm), who brings it, and how each order is placed.</p>
                    ${again.length ? `<div class="note warn"><b>${again.length}</b> of these were already ordered today:
                      ${again.slice(0, 8).map((r) => esc(r.name)).join(', ')}${again.length > 8 ? '…' : ''}. Order them again?</div>` : ''}
                    <p class="muted small">Saved with your name and the time, so a later order today won't suggest the same medicines again.</p>`,
@@ -554,6 +568,8 @@ export default {
           });
           document.removeEventListener('input', onExp); document.removeEventListener('change', onExp);
           if (!ok) return;
+          const noEta = [...groups.keys()].filter((d) => !deliv.get(String(d)).eta);
+          if (noEta.length) return toast(`Choose the expected delivery (Same day / Next day) for ${noEta.map((d) => distName(d)).join(', ')}`, 'error');
           const missing = [...groups.keys()].filter((d) => !methodChoice.get(String(d))?.m);
           if (missing.length) return toast(`Choose how the order was placed for ${missing.map((d) => distName(d)).join(', ')}`, 'error');
           if ([...groups.keys()].some((d) => methodChoice.get(String(d)).m === 'other' && !(methodChoice.get(String(d)).note || '').trim())) return toast('For "Other", write how the order was placed', 'error');
@@ -562,8 +578,8 @@ export default {
             const send = (lines, force) => sb.rpc('place_orders', {
               p_warehouse_id: Number(whSel.value), p_note: $('#note', view).value,
               p_lines: lines.map((r) => ({ item_id: r.item_id, qty: finalQty(r), suggested: r.suggested || null, distributor_id: Number(distOf(r)), sugg_dist: r.admin?.distributor_id || null })),
-              p_methods: Object.fromEntries([...groups.keys()].map((d) => [String(d), { m: methodChoice.get(String(d)).m, note: methodChoice.get(String(d)).note || '' }])),
-              p_expected: Object.fromEntries([...expected].filter(([, v]) => v).map(([d, v]) => [d, new Date(v).toISOString()])),
+              p_methods: Object.fromEntries([...groups.keys()].map((d) => { const x = deliv.get(String(d));
+                return [String(d), { m: methodChoice.get(String(d)).m, note: methodChoice.get(String(d)).note || '', eta: x.eta, delivery: x.delivery, pilot: x.pilot || null, morning: x.delivery === 'pilot' && x.morning }]; })),
               ...(sheetSince ? { p_since: sheetSince, p_force: force } : {}),
             }).then(check);
             let res = await send(c, false);
@@ -595,8 +611,9 @@ export default {
             }
             const when = fmtDateTime(new Date());
             const noOf = Object.fromEntries(res.map((x) => [String(x.distributor_id), x.order_no]));
-            const placed = [...groups].map(([d, lines]) => ({ d, lines, no: noOf[String(d)] || '', sheet: sheetFor(when, distName(d), lines, noOf[String(d)]) }));
-            extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); methodChoice.clear();
+            const placed = [...groups].map(([d, lines]) => { const x = deliv.get(String(d)), pl = pilots.find((p) => p.id === x.pilot);
+              return { d, lines, no: noOf[String(d)] || '', sheet: sheetFor(when, distName(d), lines, noOf[String(d)]), pilot: x.delivery === 'pilot' ? pl : null, morning: x.morning, eta: x.eta }; });
+            extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); methodChoice.clear(); delivChoice.clear();
             showPlaced(placed, when, res.length);
             load();
           } catch (e) { toast(e.message, 'error'); $('#place', view).disabled = false; }
@@ -612,7 +629,8 @@ export default {
       wrap.innerHTML = `<div class="modal"><h3>${n} order(s) placed</h3>
         <p class="muted small">Download each distributor's Excel and send it to them.</p>
         <table class="tbl compact">${placed.map((p, i) => `<tr><td><b>${esc(p.no)}</b></td><td>${esc(distName0(p.d))}</td><td class="num">${p.lines.length} medicines</td>
-          <td><button class="btn primary small" data-i="${i}">Download Excel</button></td></tr>`).join('')}</table>
+          <td><button class="btn primary small" data-i="${i}">Download Excel</button>
+          ${p.pilot ? `<a class="btn small" target="_blank" rel="noopener" href="https://wa.me/${p.pilot.mobile ? '91' + p.pilot.mobile : ''}?text=${encodeURIComponent(`🛵 New pickup (stock order)\n${p.no} · ${distName0(p.d)} · ${p.lines.length} medicines\n${p.morning ? 'Pick up tomorrow morning (from 9 am)\n' : ''}Open Rio Purchase App → Pickups`)}">💬 WhatsApp ${esc(p.pilot.name)}</a>` : ''}</td></tr>`).join('')}</table>
         <div class="modal-actions"><button class="btn ghost" data-a="close">Done</button></div></div>`;
       document.body.appendChild(wrap);
       wrap.addEventListener('click', (e) => {
