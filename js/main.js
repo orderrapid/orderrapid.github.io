@@ -119,6 +119,7 @@ function renderShell() {
       <nav id="nav">${menu.map(([k, p]) => `<a href="#/${k}" data-k="${k}">${esc(p.title)}</a>`).join('')}</nav>
       <div class="who">
         <a class="btn ghost small" href="ops/">Arrangements</a>
+        <a class="btn ghost small" href="ops/#/bills">Stock bills</a>
         <span class="badge ${role()}">${esc(state.profile.full_name || state.profile.email)} · ${ROLE_LABEL[role()]}</span>
         <button class="btn ghost small" id="out">Sign out</button>
       </div>
