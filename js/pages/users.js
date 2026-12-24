@@ -6,8 +6,8 @@ const ROLES = [
   ['purchase', 'Purchase Team'],
   ['manager', 'Manager'],
   ['admin', 'Admin'],
-  ['pilot', 'Pilot (Arrangement app)'],
-  ['store', 'Store team (Arrangement app)'],
+  ['pilot', 'Delivery boy (Rio Purchase App)'],
+  ['store', 'Warehouse / Store team (Rio Purchase App)'],
 ];
 
 export default {
@@ -25,7 +25,7 @@ export default {
         <p class="muted">New people sign up from the login page, then you give them a role here.
           If someone forgets their password, use <b>Set password</b> and tell them the new one.</p>
         <div class="scroll"><table class="tbl">
-          <tr><th>Name</th><th>Email</th><th>Joined</th><th>Role</th><th>Area <span class="muted small">(Pilot / Store)</span></th><th>Mobile <span class="muted small">(for WhatsApp)</span></th><th>Access</th><th></th></tr>
+          <tr><th>Name</th><th>Email</th><th>Joined</th><th>Role</th><th>Also does</th><th>Area <span class="muted small">(Store team)</span></th><th>Mobile <span class="muted small">(for WhatsApp)</span></th><th>Access</th><th></th></tr>
           ${rows.map((u) => {
             const me = u.user_id === state.profile.user_id;
             return `<tr data-id="${u.user_id}" class="${u.role === 'pending' ? 'flag' : ''}">
@@ -33,7 +33,9 @@ export default {
               <td>${esc(u.email)}</td><td>${fmtDate(u.created_at)}</td>
               <td><select class="role" ${me ? 'disabled title="You can\'t change your own role"' : ''}>
                 ${ROLES.map(([v, l]) => `<option value="${v}" ${u.role === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
-              <td>${['pilot', 'store'].includes(u.role) ? `<select class="area"><option value="">${u.role === 'store' ? 'Choose…' : 'Any'}</option>
+              <td class="nowrap small">${['purchase', 'store', 'pilot', 'manager'].includes(u.role) ? [['purchase', 'Purchase'], ['store', 'Warehouse'], ['pilot', 'Delivery']].filter(([j]) => j !== u.role && !(u.role === 'manager' && j === 'purchase'))
+                .map(([j, l]) => `<label class="check"><input type="checkbox" class="xj" value="${j}" ${(u.extra_roles || []).includes(j) ? 'checked' : ''}> ${l}</label>`).join(' ') : ''}</td>
+              <td>${u.role === 'store' || (u.extra_roles || []).includes('store') ? `<select class="area"><option value="">Choose…</option>
                 ${state.warehouses.map((w) => `<option value="${w.id}" ${String(u.ops_warehouse_id) === String(w.id) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}</td>
               <td><input class="mob" inputmode="numeric" maxlength="13" placeholder="${u.role === 'pilot' ? '10-digit mobile' : 'optional'}" value="${esc(u.mobile || '')}" style="width:120px"></td>
               <td>${me ? 'On' : `<button class="btn ghost small act" data-a="${u.active}">${u.active ? 'On — block' : 'Blocked — allow'}</button>`}</td>
@@ -42,6 +44,11 @@ export default {
         </table></div>
       </div>`;
 
+    $$('input.xj', el).forEach((c) => (c.onchange = async () => {
+      const tr = c.closest('tr');
+      try { await sb.rpc('set_extra_roles', { p_user: tr.dataset.id, p_roles: $$('input.xj:checked', tr).map((x) => x.value) }).then(check); toast('Jobs saved'); this.render(el); }
+      catch (e) { toast(e.message, 'error'); }
+    }));
     $$('select.role', el).forEach((s) => (s.onchange = async () => {
       try { await sb.from('profiles').update({ role: s.value }).eq('user_id', s.closest('tr').dataset.id).then(check); toast('Role saved'); this.render(el); }
       catch (e) { toast(e.message, 'error'); }

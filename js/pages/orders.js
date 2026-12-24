@@ -499,6 +499,9 @@ export default {
         if ($('#callD', view)) $('#callD', view).onchange = async (e) => {
           if (e.target.value === 'new') { const d = await addDistributor(); if (!d) { e.target.value = callingDist; return; } callingDist = String(d.id); drawOrder(view); return; }
           callingDist = e.target.value; e.target.classList.toggle('empty', !callingDist);
+          // time spent placing this order (shows in Team time); pauses any running warehouse task
+          if (callingDist) sb.rpc('work_switch', { p_kind: 'ordering', p_label: dn(callingDist) }).then(() => {}, () => {});
+          else sb.rpc('work_switch_end', { p_kind: 'ordering', p_end: 'cancelled' }).then(() => {}, () => {});
           if (callingDist && callingVia) methodChoice.set(String(callingDist), { ...(methodChoice.get(String(callingDist)) || {}), m: callingVia });
           $('#q', view)?.focus();
         };
@@ -655,6 +658,12 @@ export default {
               return { d, lines, no: noOf[String(d)] || '', sheet: sheetFor(when, distName(d), lines, noOf[String(d)]), pilot: x.delivery === 'pilot' ? pl : null, morning: x.morning, eta: x.eta }; });
             extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); methodChoice.clear(); delivChoice.clear();
             showPlaced(placed, when, res.length);
+            sb.rpc('work_switch_end', { p_kind: 'ordering', p_end: 'placed' }).then(async ({ data }) => {
+              const p = (data || [])[0];
+              if (p && (await confirmBox({ title: `Resume ${p.title}?`, html: '<p class="small">It was paused while you placed the order.</p>', ok: 'Resume', cancel: 'Not now' }))) {
+                const r = await sb.rpc('work_resume', { p_id: p.id }); if (r.error) toast(r.error.message.replace(/^BUSY:\d+:/, 'Finish first: '), 'error'); else toast('Resumed');
+              }
+            }, () => {});
             load();
           } catch (e) { toast(e.message, 'error'); $('#place', view).disabled = false; }
         };
