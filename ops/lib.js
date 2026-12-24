@@ -7,11 +7,15 @@ export const ops = { me: null, settings: {}, warehouses: [], distributors: [], p
 export async function bootstrap() {
   const b = await sb.rpc('ops_bootstrap').then(check);
   Object.assign(ops, b);
+  try { const j = await sb.rpc('ops_my_jobs').then(check); if (ops.me) ops.me.extra = j?.extra || []; } catch { if (ops.me) ops.me.extra = []; }
   return b;
 }
 
 export const role = () => ops.me?.role;
-export const isOffice = () => ['admin', 'manager', 'purchase'].includes(role());
+// main role + extra jobs (e.g. a store person who also places orders)
+export const jobs = () => [ops.me?.role, ...(ops.me?.extra || [])].filter(Boolean);
+export const hasJob = (...r) => jobs().some((j) => r.includes(j));
+export const isOffice = () => hasJob('admin', 'manager', 'purchase');
 export const isBoss = () => ['admin', 'manager'].includes(role());
 export const areaName = (id) => ops.warehouses.find((w) => String(w.id) === String(id))?.name || '';
 export const distName = (id) => ops.distributors.find((d) => String(d.id) === String(id))?.name || '';

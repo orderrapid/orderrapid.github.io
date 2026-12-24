@@ -1,10 +1,11 @@
 // Place order: call one distributor, type the qty he gives, place one order. Placed lines leave the list.
 import { esc, $, $$, toast, fmtNum, confirmBox } from '../js/ui.js';
+import { lightStart, lightEnd } from './work.js';
 import { ops, areaName, call, opt, VIA, hm, dur, minsSince, promise, lateBy, attention, waLink, fileUrl, target } from './lib.js';
 import { loadBoard } from './field.js';
 import { notifyOrders } from './notify.js';
 
-const S = { when: new Date().getHours() >= 20 || new Date().getHours() < 7 ? 'morning' : 'now', area: '', odate: '', sdate: '', via: 'call', dist: '', started: null, tick: new Map(), deliv: 'pilot', pilot: '', porter: '', invoice: '', openRow: null, eta: '', extra: [] };
+const S = { when: new Date().getHours() >= 20 || new Date().getHours() < 7 ? 'morning' : 'now', area: '', odate: '', sdate: '', via: 'call', dist: '', started: null, tick: new Map(), deliv: '', pilot: '', porter: '', invoice: '', openRow: null, eta: '', extra: [] };
 let others = {};            // line id → name of who else is ticking it
 let lines = [], timer = null, poll = null;
 
@@ -28,8 +29,7 @@ export async function drawPlace(el) {
     .sort((a, b) => (Date.parse(a.rio_created_at || a.first_seen) - Date.parse(b.rio_created_at || b.first_seen)) || a.id - b.id);
   const ticked = shown.filter((l) => S.tick.has(l.id));
   const d = distByName(S.dist);
-  const pilots = ops.pilots.slice().sort((a, b) => (String(b.area) === S.area) - (String(a.area) === S.area));
-  if (!S.pilot && pilots[0] && String(pilots[0].area) === S.area) S.pilot = pilots[0].id;
+  const pilots = ops.pilots.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));   // delivery boys have no area — choose each time
   const shortN = all.filter((l) => l.status === 'short' && (!l.informed_at || l.proof_status === 'rejected')).length;
   // picked up by a delivery boy, not yet cross-checked by the purchase team
   const xc = new Map();
@@ -90,8 +90,8 @@ export async function drawPlace(el) {
         <label class="field"><span>Expected delivery</span><select id="pe"><option value="">Choose…</option>${opt('same', 'Same day', S.eta)}${opt('next', 'Next day', S.eta)}</select></label>
         <label class="field"><span>Invoice no / Order ID (optional)</span><input id="pi" value="${esc(S.invoice)}"></label>
         <label class="field"><span>Order via</span><select id="pv">${Object.entries(VIA).filter(([v]) => v !== 'whatsapp').map(([v, l]) => opt(v, l, S.via)).join('')}</select></label>
-        <label class="field"><span>Delivery</span><select id="pd">
-          ${pilots.map((p) => `<option value="p:${p.id}" ${S.deliv === 'pilot' && String(S.pilot) === String(p.id) ? 'selected' : ''}>Delivery boy: ${esc(p.name)}${p.area ? ` (${esc(areaName(p.area))})` : ''}</option>`).join('')}
+        <label class="field"><span>Delivery</span><select id="pd"><option value="">Choose…</option>
+          ${pilots.map((p) => `<option value="p:${p.id}" ${S.deliv === 'pilot' && String(S.pilot) === String(p.id) ? 'selected' : ''}>Delivery boy: ${esc(p.name)}</option>`).join('')}
           <option value="porter" ${S.deliv === 'porter' ? 'selected' : ''}>Porter</option>
           <option value="direct" ${S.deliv === 'direct' ? 'selected' : ''}>Distributor delivers directly</option></select></label>
         ${S.deliv === 'porter' ? `<label class="field"><span>Porter name / booking</span><input id="pp" value="${esc(S.porter)}"></label>` : ''}
@@ -116,7 +116,7 @@ export async function drawPlace(el) {
   $('#fd', el).onchange = (e) => {
     const nd = distByName(e.target.value);
     if (!nd) { if (e.target.value.trim()) toast('Choose the distributor from the list', 'error'); return; }
-    if (nd.name !== S.dist) { releaseAll(); S.dist = nd.name; S.started = new Date().toISOString(); S.invoice = ''; }
+    if (nd.name !== S.dist) { releaseAll(); S.dist = nd.name; S.started = new Date().toISOString(); S.invoice = ''; lightStart('ordering', nd.name); }
     redraw();
   };
   // typing the qty selects the medicine for the distributor being called; empty / 0 = not ordered
@@ -195,6 +195,7 @@ export async function drawPlace(el) {
     const miss = ticked.find((l) => l.qty != null && S.tick.get(l.id).qty < Number(l.qty) && !S.tick.get(l.id).rest);
     if (miss) return toast(`${miss.item_name}: choose what to do with the ${fmtNum(miss.qty - S.tick.get(miss.id).qty)} still needed`, 'error');
     if (!S.eta) return toast('Choose the expected delivery (Same day / Next day)', 'error');
+    if (!S.deliv) return toast('Choose the delivery (delivery boy / porter / distributor)', 'error');
     if (S.deliv === 'pilot' && !S.pilot) return toast('Choose the delivery boy', 'error');
     if (S.deliv === 'porter' && !S.porter.trim()) return toast('Type the porter name / booking', 'error');
     if (S.extra.length && !ticked.length) return toast('Type the qty for at least one customer medicine', 'error');
@@ -216,6 +217,7 @@ export async function drawPlace(el) {
       catch (e) { toast(`Order placed, but: ${e.message}`, 'error'); }
       if (ex?.extra) toast(`Placed + ${ex.extra} extra item(s) (PO ${ex.po})`);
       S.tick.clear(); S.invoice = ''; S.porter = ''; S.dist = ''; S.started = null; S.eta = ''; S.extra = [];
+      lightEnd('ordering', 'placed');
       redraw();
       if (morning) { try { await call('ops_set_morning', { p_order: r.order_id }); } catch (e) { toast(e.message, 'error'); } }
       notifyOrders([r.order_id], { morning });

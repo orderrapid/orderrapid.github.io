@@ -114,8 +114,8 @@ function warehouse(box, data) {
 }
 
 // ---------- team time: start / end of every activity, breaks, no work, gaps ----------
-const KC = { receive: '#5DCAA5', upload: '#7F77DD', putaway: '#EF9F27', break: '#F09595', nowork: '#B3B3B3' };
-const KN = { receive: 'Receive', upload: 'Bill upload', putaway: 'Put away', break: 'Break', nowork: 'No work' };
+const KC = { receive: '#5DCAA5', upload: '#7F77DD', putaway: '#EF9F27', ordering: '#378ADD', calls: '#0F6E56', other: '#D4537E', break: '#F09595', nowork: '#B3B3B3' };
+const KN = { receive: 'Receive', upload: 'Bill upload', putaway: 'Put away', ordering: 'Ordering', calls: 'Customer calls', other: 'Other task', break: 'Break', nowork: 'No work' };
 function teamTime(box, data) {
   const logs = data.logs || [];
   if (!logs.length) { box.innerHTML = '<p class="empty">Nobody tapped Start duty or any task on this day.</p>'; return; }
@@ -131,12 +131,18 @@ function teamTime(box, data) {
     const of = (k) => p.logs.filter((l) => l.kind === k);
     const sum = (ls) => ls.reduce((t, l) => t + net(l), 0);
     const up = of('upload').filter((l) => l.status === 'done'), pa = of('putaway').filter((l) => l.status === 'done'), rc = of('receive');
-    const work = sum(of('upload')) + sum(of('putaway')) + sum(rc), brk = sum(of('break')), idle = sum(of('nowork'));
+    const work = sum(of('upload')) + sum(of('putaway')) + sum(rc) + sum(of('ordering')) + sum(of('calls')) + sum(of('other')), brk = sum(of('break')), idle = sum(of('nowork'));
+    // by job: time + how much was done
+    const jobs = [['receive', 'Receive bills', rc.length + ' bill(s)'], ['upload', 'Bill upload', up.filter((l) => l.end_type !== 'draft').length + ' bill(s)'], ['putaway', 'Put away', pa.length + ' bill(s)'],
+      ['ordering', 'Ordering', of('ordering').filter((l) => l.end_type === 'placed').length + ' distributor order(s)'], ['calls', 'Customer calls', of('calls').filter((l) => l.end_type === 'called').length + ' call(s)']]
+      .map(([k, n, done]) => ({ k, n, min: sum(of(k)), done })).filter((j) => j.min > 0 || of(j.k).length);
+    const others = new Map(); of('other').forEach((l) => { const n = l.sub || 'Other'; if (!others.has(n)) others.set(n, { min: 0, n: 0, notes: [] }); const o = others.get(n); o.min += net(l); o.n++; if (l.label) o.notes.push(l.label); });
+    others.forEach((o, n) => jobs.push({ k: 'other', n, min: o.min, done: `${o.n} time(s)${o.notes.length ? ` — ${o.notes.slice(0, 3).join('; ')}` : ''}` }));
     const meds = up.reduce((t, l) => t + (l.meds || 0), 0), upMin = sum(up);
     const drafts = up.filter((l) => l.end_type === 'draft').length;
     const forgot = p.logs.filter((l) => l.kind !== 'duty' && l.status !== 'done' && net(l) > 120);
     const start = Math.min(...p.logs.map((l) => clip(Date.parse(l.started_at)))), end = Math.max(...p.logs.map((l) => clip(l.ended_at ? Date.parse(l.ended_at) : now)));
-    return { ...p, drafts, dutyMin, work, brk, idle, gap: Math.max(0, dutyMin - work - brk - idle), up, pa, rc, meds, upMin, forgot, start, end,
+    return { ...p, jobs, drafts, dutyMin, work, brk, idle, gap: Math.max(0, dutyMin - work - brk - idle), up, pa, rc, meds, upMin, forgot, start, end,
       avgUp: up.length ? sum(up) / up.length : null, avgPa: pa.length ? sum(pa) / pa.length : null, avgRc: rc.length ? sum(rc) / rc.length : null };
   }).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   const s0 = Math.min(...rows.map((r) => r.start)), s1 = Math.max(...rows.map((r) => r.end)), span = Math.max(s1 - s0, 36e5);
@@ -160,13 +166,17 @@ function teamTime(box, data) {
         <td class="num">${r.upMin > 5 ? fmtNum(Math.round(r.meds / (r.upMin / 60))) : '—'}</td><td class="num">${cell(r.brk)}</td><td class="num">${cell(r.idle)}</td>
         <td class="num ${r.gap > 30 ? 'bad-text' : ''}">${cell(r.gap)}</td>
         <td>${r.forgot.map((l) => `<span class="chip bad small">${esc(KN[l.kind] || l.kind)} open ${dur(net(l))} — forgot to end?</span>`).join(' ')}</td></tr>`).join('')}</table></div>
+    <h3 class="sub">By job</h3>
+    <div class="scroll"><table class="tbl compact"><tr><th>Person</th><th>Job</th><th class="num">Time</th><th>Done</th></tr>
+      ${rows.map((r) => r.jobs.map((j, i) => `<tr>${i ? '<td></td>' : `<td rowspan="1"><b>${esc(r.name)}</b></td>`}<td><i class="jdot" style="background:${KC[j.k]}"></i>${esc(j.n)}</td><td class="num">${dur(j.min)}</td><td class="small">${esc(j.done)}</td></tr>`).join('')).join('')}</table></div>
     <button class="btn small" id="txl">⬇ Download Excel (every start / end)</button>`;
   $('#txl', box).onclick = () => {
     const t = (v) => (v ? new Date(v).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit' }) : '');
     downloadExcel(`team-time-${A.day}.xlsx`, {
       Summary: [['Person', 'Role', 'On duty (min)', 'Working (min)', 'Bills received', 'Bills uploaded', 'Avg upload (min)', 'Bills put away', 'Avg put away (min)', 'Break (min)', 'No work (min)', 'Gaps (min)'],
         ...rows.map((r) => [r.name, r.role, Math.round(r.dutyMin), Math.round(r.work), r.rc.length, r.up.length, r.avgUp == null ? '' : Math.round(r.avgUp), r.pa.length, r.avgPa == null ? '' : Math.round(r.avgPa), Math.round(r.brk), Math.round(r.idle), Math.round(r.gap)])],
-      Activities: [['Person', 'Activity', 'Break type', 'Bill', 'Start', 'End', 'Paused (min)', 'Net time (min)', 'Pauses'],
+      'By job': [['Person', 'Job', 'Time (min)', 'Done'], ...rows.flatMap((r) => r.jobs.map((j) => [r.name, j.n, Math.round(j.min), j.done]))],
+      Activities: [['Person', 'Activity', 'Type / task', 'Bill / note', 'Start', 'End', 'Paused (min)', 'Net time (min)', 'Pauses'],
         ...logs.map((l) => [l.name, KN[l.kind] || 'Duty', l.sub || '', l.label || '', t(l.started_at), t(l.ended_at), Math.round((l.paused_sec || 0) / 60), Math.round(net(l)),
           (l.pauses || []).map((p) => `${t(p.at)}–${t(p.until)} ${p.reason || ''}`).join(' | ')])],
     });

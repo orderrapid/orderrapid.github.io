@@ -6,7 +6,7 @@ import { ops, role, isOffice, isBoss, areaName, call, opt, STEP_NAME, hm, fileUr
 // ---------------- upload ----------------
 let upArea = '';
 export async function drawUpload(el) {
-  const fixed = role() === 'store' ? String(ops.me.area || '') : '';
+  const fixed = role() === 'store' && !isOffice() ? String(ops.me.area || '') : '';
   const area = fixed || upArea || '';
   const ups = await sb.from('ops_uploads').select('*').order('created_at', { ascending: false }).limit(15).then(check);
   el.innerHTML = `<div class="ohdr"><h2>Upload Rio list</h2></div>
@@ -142,6 +142,8 @@ export async function drawSettings(el) {
     <div class="card"><h3>Store phone number per area</h3><p class="muted small">Goes into {phone} in the message.</p>
       <div class="grid2">${ops.warehouses.map((w) => `<label class="field"><span>${esc(w.name)}</span><input data-ph="${w.id}" value="${esc(ph[w.id] || '')}"></label>`).join('')}</div>
       <button class="btn primary" id="sp">Save numbers</button></div>
+    <div class="card"><h3>Other tasks (work bar list)</h3><p class="muted small">One per line. Everyone can pick these from "Other task" in the work bar; "Other (write it)" is always there too.</p>
+      <textarea id="ot" rows="6">${esc((s.other_tasks || []).join('\n'))}</textarea><button class="btn primary" id="so">Save list</button></div>
     <div class="card"><h3>Team</h3><p class="small">Give people the <b>Pilot</b> or <b>Store team</b> role, and their area, in the purchase app → <a href="../#/users">Users</a>.</p></div>`;
   const save = async (key, value) => {
     try { await call('ops_save_setting', { p_key: key, p_value: value }); ops.settings[key] = value; toast('Saved'); }
@@ -150,5 +152,6 @@ export async function drawSettings(el) {
   $('#st', el).onclick = () => save('targets', { ...t, ...Object.fromEntries($$('[data-t]', el).map((i) => [i.dataset.t, i.dataset.t === 'eta_hour' ? Math.min(23, Math.max(0, Math.round(Number(i.value) || 21))) : Number(i.value) || 60])) });
   $('#sg', el).onclick = () => $('#gl', el).value && save('go_live', $('#gl', el).value);
   $('#sw', el).onclick = () => save('wa_some', $('#w1', el).value).then(() => save('wa_all', $('#w2', el).value));
+  $('#so', el).onclick = () => save('other_tasks', [...new Set($('#ot', el).value.split('\n').map((x) => x.trim()).filter((x) => x && x.toLowerCase() !== 'other'))]);
   $('#sp', el).onclick = () => save('store_phone', Object.fromEntries($$('[data-ph]', el).map((i) => [i.dataset.ph, i.value.trim()])));
 }

@@ -2,7 +2,7 @@
 // Same login as the purchase app (same site, same Supabase project).
 import { sb, configured, state } from '../js/db.js';
 import { esc, $, $$, toast } from '../js/ui.js';
-import { ops, bootstrap, role, isOffice, isBoss, areaName, cleanOldFiles } from './lib.js';
+import { ops, bootstrap, role, jobs, hasJob, isOffice, isBoss, areaName, cleanOldFiles } from './lib.js';
 import { drawBoard, drawShortScreen } from './board.js';
 import { drawPlace } from './place.js';
 import { drawPilot, drawStore } from './field.js';
@@ -30,7 +30,7 @@ const SCREENS = [
   ['proofs', 'Proofs', '🖼', ['admin', 'manager'], drawProofs],
   ['settings', 'Settings', '⚙', ['admin'], drawSettings],
 ];
-const mine = () => SCREENS.filter((s) => s[3].includes(role()));
+const mine = () => SCREENS.filter((s) => s[3].some((r) => hasJob(r)));
 
 async function start() {
   if (!configured) { app.innerHTML = '<div class="center-card card">The app is not set up yet.</div>'; return; }
@@ -91,13 +91,13 @@ function shell() {
       <nav class="onav">${s.map(([k, l]) => `<a href="#/${k}" data-k="${k}">${l}</a>`).join('')}</nav>
       <div class="who">
         ${isOffice() ? '<a class="btn ghost small" href="../">Purchase app</a>' : ''}
-        <span class="badge">${esc(ops.me.name)} · ${ROLE[role()]}${ops.me.area ? ` · ${esc(areaName(ops.me.area))}` : ''}</span>
+        <span class="badge">${esc(ops.me.name)} · ${jobs().map((j) => ROLE[j] || j).join(' + ')}${ops.me.area ? ` · ${esc(areaName(ops.me.area))}` : ''}</span>
         <button class="btn ghost small" id="out">Sign out</button>
       </div>
     </header>
     <div id="workbar" class="workbar"></div>
     <main id="page" class="opage"></main>
-    <nav class="obottom">${s.filter((x) => x[0] !== 'upload' || role() === 'store').slice(0, 5).map(([k, l, ic]) => `<a href="#/${k}" data-k="${k}"><i>${ic}</i>${l}</a>`).join('')}</nav>`;
+    <nav class="obottom">${s.filter((x) => x[0] !== 'upload' || hasJob('store')).slice(0, 5).map(([k, l, ic]) => `<a href="#/${k}" data-k="${k}"><i>${ic}</i>${l}</a>`).join('')}</nav>`;
   $('#out').onclick = () => sb.auth.signOut();
 }
 
@@ -105,7 +105,7 @@ let current = null;
 async function route() {
   if (!ops.me || !$('#page')) return;
   const s = mine();
-  const def = role() === 'pilot' ? 'pickups' : role() === 'store' ? 'store' : ['admin', 'manager'].includes(role()) ? 'tracker' : 'place';
+  const def = ['admin', 'manager'].includes(role()) ? 'tracker' : hasJob('purchase') ? 'place' : hasJob('store') ? 'store' : 'pickups';
   const key = location.hash.replace(/^#\/?/, '').split('?')[0] || def;
   const scr = s.find((x) => x[0] === key) || s.find((x) => x[0] === def) || s[0];
   $$('.onav a, .obottom a').forEach((a) => a.classList.toggle('on', a.dataset.k === scr[0]));

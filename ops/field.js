@@ -5,7 +5,7 @@ import { sb, check } from '../js/db.js';
 import { notifyOrders } from './notify.js';
 import { ops, role, isOffice, areaName, distName, byOrder, waitInfo, lateBy, minsSince, dur, hm, promise, attention,
   telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target, whStep, getLoc, CALL_RESULT, isBoss } from './lib.js';
-import { startTask, endTask, pauseForReceive, offerResume, loadMe, workState } from './work.js';
+import { startTask, endTask, pauseForReceive, offerResume, loadMe, workState, lightStart, lightEnd } from './work.js';
 
 export async function loadBoard(wh, days = 0) {
   return sb.rpc('ops_board', { p_warehouse_id: wh ? Number(wh) : null, p_days: days }).then(check);
@@ -110,7 +110,7 @@ export function storeList(el, lines, mode, reload) {
   }).join('');
   $$('[data-a]', el).forEach((b) => (b.onclick = (e) => {
     const a = b.dataset.a;
-    if (a === 'dial') return;   // the phone app opens; result buttons record it
+    if (a === 'dial') { const c = b.closest('.ocard'); lightStart('calls', (c?.querySelector('.ohead')?.innerText || '').split('\n')[0].slice(0, 60)); return; }   // the phone app opens; result buttons record it
     e.preventDefault();
     const ids = b.dataset.ids.split(',').map(Number);
     const need = a === 'no_answer' || a === 'cancelled';
@@ -126,7 +126,7 @@ export function storeList(el, lines, mode, reload) {
       const rk = $('#rk', w).value.trim();
       if (need && !rk) return toast('Write the remark', 'error');
       try { await call('ops_call', { p_ids: ids, p_result: a, p_remark: rk }); w.remove();
-        toast(a === 'no_answer' ? 'Saved — call again later' : a === 'cancelled' ? 'Order closed — customer cancelled' : 'Done — customer confirmed'); reload(); }
+        toast(a === 'no_answer' ? 'Saved — call again later' : a === 'cancelled' ? 'Order closed — customer cancelled' : 'Done — customer confirmed'); reload(); lightEnd('calls', 'called'); }
       catch (err) { toast(err.message, 'error'); }
     };
   }));
@@ -323,7 +323,7 @@ const pkChip = (l0) => {
   return `<span class="chip ${late > 0 ? 'bad' : m < 15 ? 'warn' : 'ok'}">${late > 0 ? `Late ${dur(late)}` : m < 15 ? 'New' : dur(m)}</span>`;
 };
 const groupBy = (ls, k) => { const m = new Map(); ls.forEach((l) => { if (!m.has(l[k])) m.set(l[k], []); m.get(l[k]).push(l); }); return m; };
-const pilotOpts = (except) => ops.pilots.filter((p) => String(p.id) !== String(except || '')).map((p) => opt(p.id, `${p.name}${p.area ? ` (${areaName(p.area)})` : ''}`)).join('');
+const pilotOpts = (except) => ops.pilots.filter((p) => String(p.id) !== String(except || '')).map((p) => opt(p.id, p.name)).join('');
 
 function modal(html) {
   const wrap = document.createElement('div');
@@ -540,7 +540,7 @@ const STORE_TABS = [['recv', 'Receive bill'], ['bill', 'Bill upload'], ['put', '
 let storeTab = 'recv', storeArea = '';
 export async function drawStore(el) {
   const office = isOffice();
-  if (role() === 'store' && !ops.me.area) { el.innerHTML = '<div class="card note warn">Admin has not set your area yet. Ask Admin to choose your area in the Users screen.</div>'; return; }
+  if (role() === 'store' && !isOffice() && !ops.me.area) { el.innerHTML = '<div class="card note warn">Admin has not set your area yet. Ask Admin to choose your area in the Users screen.</div>'; return; }
   const lines = await loadBoard(office ? storeArea : null, 0);
   let stockN = '';
   try { const sd = await call('stock_store', { p_wh: office && storeArea ? Number(storeArea) : null }); stockN = sd.bills.filter((b) => !b.put_away_at).length + sd.expected.length; } catch { /* shown in tab */ }

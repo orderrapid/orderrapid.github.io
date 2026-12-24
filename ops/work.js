@@ -39,12 +39,28 @@ export async function drawWorkBar() {
             : `<button class="btn small" data-w="pause" data-id="${c.id}">⏸ Pause</button><button class="btn primary small" data-w="end" data-id="${c.id}">✔ End</button>`}`
           : `<span class="muted">On duty since ${hm(me.duty.started_at)}${me.today ? ` · ${me.today} task(s) today` : ''}</span>`}
        ${p.map((x) => `<span class="wpause">⏸ ${esc(x.title)}${x.reason ? ` <span class="muted small">(${esc(x.reason)})</span>` : ''} <button class="btn small" data-w="resume" data-id="${x.id}">Resume</button></span>`).join('')}
-       <span class="wright">${onBreak ? '' : `<select data-w="break" aria-label="Break"><option value="">☕ Break…</option><option value="lunch">Lunch</option><option value="tea">Tea</option><option value="other">Other break</option></select>
+       <span class="wright">${onBreak ? '' : `<select data-w="break" aria-label="Break"><option value="">☕ Break</option><option value="lunch">Lunch</option><option value="tea">Tea</option><option value="other">Other break</option></select>
+         <select data-w="other" aria-label="Other task"><option value="">▶ Task</option>${(ops.settings?.other_tasks || []).map((t) => `<option>${esc(t)}</option>`).join('')}<option value="Other">Other (write it)</option></select>
          <button class="btn ghost small" data-w="nowork">🙋 No work</button>`}
          <button class="btn ghost small" data-w="duty-off">End duty</button></span>`;
   $$('[data-w]', el).forEach((b) => {
     const k = b.dataset.w, id = Number(b.dataset.id);
     if (k === 'break') b.onchange = () => { if (b.value) startTask('break', null, b.value); };
+    else if (k === 'other') b.onchange = async () => {
+      const t = b.value; if (!t) return;
+      const w = box(`<h3>Start: ${esc(t === 'Other' ? 'Other task' : t)}</h3>
+        <label class="field"><span>${t === 'Other' ? 'What are you doing? (compulsory)' : 'Note (optional) — e.g. which distributor'}</span><input id="on" autocomplete="off"></label>
+        <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">▶ Start</button></div>`);
+      setTimeout(() => $('#on', w)?.focus(), 50);
+      w.onclick = async (e) => {
+        const x = e.target.closest('[data-x]')?.dataset.x;
+        if (e.target === w || x === 'no') { w.remove(); b.value = ''; return; }
+        if (x !== 'yes') return;
+        const note = $('#on', w).value.trim();
+        if (t === 'Other' && !note) return toast('Write what you are doing', 'error');
+        w.remove(); await startTask('other', null, t, note || null);
+      };
+    };
     else b.onclick = async () => {
       try {
         if (k === 'duty-on') { await call('work_duty', { p_on: true }); toast('On duty'); }
@@ -81,8 +97,8 @@ async function resumeTask(id) {
 async function currentOf(id) { await loadMe(); return me?.current?.id === id ? me.current : { id, kind: '' }; }
 
 // start a task; if something else is running, offer Pause / End it first
-export async function startTask(kind, bill = null, sub = null) {
-  try { await call('work_start', { p_kind: kind, p_bill: bill, p_sub: sub }); }
+export async function startTask(kind, bill = null, sub = null, note = null) {
+  try { await call('work_start', { p_kind: kind, p_bill: bill, p_sub: sub, p_note: note }); }
   catch (e) {
     const b = busyOf(e);
     if (!b) { toast(e.message, 'error'); drawWorkBar(); return false; }
@@ -93,10 +109,10 @@ export async function startTask(kind, bill = null, sub = null) {
     try {
       if (r === 'pause') await call('work_pause', { p_id: b.id, p_reason: 'other' });
       else if (brk) await call('work_end', { p_id: b.id }); else if (!(await endTask(await currentOf(b.id)))) { drawWorkBar(); return false; }
-      await call('work_start', { p_kind: kind, p_bill: bill, p_sub: sub });
+      await call('work_start', { p_kind: kind, p_bill: bill, p_sub: sub, p_note: note });
     } catch (e2) { toast(e2.message.replace(/^BUSY:\d+:/, 'Finish first: '), 'error'); drawWorkBar(); return false; }
   }
-  toast(kind === 'break' ? 'Break started — tap End break when back' : kind === 'nowork' ? 'Manager can see you have no work' : 'Started');
+  toast(kind === 'break' ? 'Break started — tap End break when back' : kind === 'nowork' ? 'Manager can see you have no work' : kind === 'other' ? `Started: ${sub} — tap End when done` : 'Started');
   drawWorkBar(); changed();
   return true;
 }
@@ -155,6 +171,22 @@ export async function endTask(c) {
   toast(c.kind === 'putaway' ? 'Put away done' : 'Ended');
   drawWorkBar(); changed();
   return true;
+}
+
+// light tasks (placing an order, a customer call): pause the running task / end a break, log it, offer Resume at the end
+export async function lightStart(kind, label) {
+  try { await call('work_switch', { p_kind: kind, p_label: label }); } catch { /* timing must never block the work */ }
+  drawWorkBar();
+}
+export async function lightEnd(kind, end) {
+  let paused = [];
+  try { paused = await call('work_switch_end', { p_kind: kind, p_end: end }); } catch { paused = []; }
+  drawWorkBar();
+  const p = paused[0];
+  if (p && end !== 'cancelled') {
+    const r = await ask(`<h3>Resume ${esc(p.title)}?</h3>`, [['no', 'Not now', 'ghost'], ['yes', '▶ Resume', 'primary']]);
+    if (r === 'yes') { try { await call('work_resume', { p_id: p.id }); toast('Resumed'); } catch (e) { toast(e.message.replace(/^BUSY:\d+:/, 'Finish first: '), 'error'); } drawWorkBar(); changed(); }
+  }
 }
 
 // a bill arrived while working: pause the running task, receive, then offer to resume
