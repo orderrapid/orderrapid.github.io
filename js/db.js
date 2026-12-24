@@ -44,7 +44,11 @@ export function rememberWarehouse(id) {
   try { localStorage.setItem('warehouseId', String(id)); } catch { /* ignore */ }
 }
 
-export const role = () => state.profile?.role;
+// main role; a Store / Pilot person who also has the Purchase job works as Purchase here
+export const role = () => {
+  const r = state.profile?.role;
+  return ['store', 'pilot'].includes(r) && (state.profile?.extra_roles || []).includes('purchase') ? 'purchase' : r;
+};
 export const isRole = (...r) => r.includes(role());
 
 export const warehouseName = (id) => state.warehouses.find((w) => String(w.id) === String(id))?.name || '';
