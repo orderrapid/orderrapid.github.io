@@ -4,7 +4,8 @@ import { esc, $, $$, toast, confirmBox, fmtNum } from '../js/ui.js';
 import { sb, check } from '../js/db.js';
 import { notifyOrders } from './notify.js';
 import { ops, role, isOffice, areaName, distName, byOrder, waitInfo, lateBy, minsSince, dur, hm, promise, attention,
-  telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target, whStep, getLoc, CALL_RESULT } from './lib.js';
+  telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target, whStep, getLoc, CALL_RESULT, isBoss } from './lib.js';
+import { startTask, endTask, pauseForReceive, offerResume, loadMe, workState } from './work.js';
 
 export async function loadBoard(wh, days = 0) {
   return sb.rpc('ops_board', { p_warehouse_id: wh ? Number(wh) : null, p_days: days }).then(check);
@@ -132,39 +133,101 @@ export function storeList(el, lines, mode, reload) {
   wireMore(el, lines, reload);
 }
 
-// bill no (compulsory) + cartons, asked right after the photo
-function billNoBox(pre, cartons) {
+// receive details, asked right after the photo: invoice no, no. of medicines, amount, delivery by (+ cartons for stock bills)
+const byOpts = (pre) => ['Distributor', 'Porter', ...ops.pilots.map((p) => `Delivery boy: ${p.name}`)].map((x) => opt(x, x, pre)).join('');
+function billNoBox(pre, cartons, o = {}) {
   return new Promise((res) => {
     const w = modal(`<h3>Bill details</h3>
-      <label class="field"><span>Bill no (as printed on the bill)</span><input id="bn" value="${esc(pre)}" autocomplete="off"></label>
+      <label class="field"><span>Invoice no (as printed on the bill)</span><input id="bn" value="${esc(pre)}" autocomplete="off"></label>
+      <div class="pgrid"><label class="field"><span>No. of medicines on the bill</span><input id="bm" type="number" min="1" step="1" inputmode="numeric" value="${o.meds || ''}"></label>
+      <label class="field"><span>Bill amount (₹)</span><input id="ba" type="number" min="1" step="0.01" inputmode="decimal"></label></div>
+      <label class="field"><span>Delivery by</span><select id="bd">${byOpts(o.by || 'Distributor')}${o.by && !/^(Distributor|Porter|Delivery boy: )/.test(o.by) ? opt(o.by, o.by, o.by) : ''}</select></label>
       ${cartons ? '<label class="field"><span>Cartons / bags (optional)</span><input id="bc" type="number" min="0" step="1" inputmode="numeric"></label>' : ''}
-      <p class="muted small">The bill no is matched with the Rio purchase file (GRN).</p>
+      <p class="muted small">Invoice no, medicines and amount are checked with the Rio purchase file (GRN).</p>
       <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save — received now</button></div>`);
     setTimeout(() => $('#bn', w)?.focus(), 50);
     w.onclick = (ev) => {
       const x = ev.target.closest('[data-x]')?.dataset.x;
       if (ev.target === w || x === 'no') { w.remove(); return res(null); }
       if (x !== 'yes') return;
-      const bill = $('#bn', w).value.trim();
-      if (!bill.replace(/[^A-Za-z0-9]/g, '')) return toast('Type the bill no from the bill', 'error');
+      const bill = $('#bn', w).value.trim(), meds = Math.round(Number($('#bm', w).value) || 0), amount = Number($('#ba', w).value) || 0;
+      if (!bill.replace(/[^A-Za-z0-9]/g, '')) return toast('Type the invoice no from the bill', 'error');
+      if (!(meds > 0)) return toast('Type the no. of medicines on the bill', 'error');
+      if (!(amount > 0)) return toast('Type the bill amount', 'error');
       const c = cartons ? Math.round(Number($('#bc', w).value) || 0) : null;
-      w.remove(); res({ bill, cartons: c });
+      w.remove(); res({ bill, meds, amount, by: $('#bd', w).value, cartons: c });
     };
   });
 }
 
+// Start / End / Resume of bill upload and put away (one bill = one task; see work.js)
+let WB = [];
+export async function loadBills(area) { try { WB = await call('work_bills', { p_wh: area ? Number(area) : null }); } catch { WB = []; } return WB; }
+function taskBtns(b, kind) {
+  if (!b) return '<p class="muted small">Bill not found — press Refresh.</p>';
+  const w = b.work && b.work.kind === kind ? b.work : null, name = kind === 'upload' ? 'bill upload' : 'put away';
+  if (kind === 'putaway' && !b.upload_end) return `<p class="muted small">🔒 Put away opens after the bill upload has ended${b.draft_at && !b.approved_at ? ' (bill is on draft, waiting approval)' : ''}.</p>`;
+  if (kind === 'upload' && b.draft_at && !b.approved_at && !w) return `<p class="small warn-text">📝 On draft since ${hm(b.draft_at)} — waiting for ${b.approval_from === 'ho' ? 'head office' : 'manager'} approval (${esc(b.draft_reason || '')}: ${esc(b.draft_note || '')})</p>
+    ${b.approval_from === 'ho' || isBoss() ? `<button class="btn wide" data-hoa="${b.id}">✔ Approved by head office</button>` : ''}`;
+  if (!w && kind === 'upload' && b.approved_at) return `<p class="small ok-text">✔ Approved by ${esc(b.approved_by || '')} ${hm(b.approved_at)}</p><button class="btn primary wide" data-ts="upload" data-b="${b.id}">▶ Start finishing upload</button>`;
+  if (!w) return `<button class="btn primary wide" data-ts="${kind}" data-b="${b.id}">▶ Start ${name}</button>`;
+  if (!w.mine) return `<p class="muted small">${esc(w.name)} is doing the ${name} (since ${hm(w.started_at)}${w.status === 'paused' ? ', paused' : ''})</p>`;
+  if (w.status === 'paused') return `<button class="btn primary wide" data-tr="${w.id}">▶ Resume ${name}</button>`;
+  return `<div class="row"><span class="chip ok">${name} running · ${dur(minsSince(w.started_at))}</span><button class="btn primary" data-te="${w.id}" data-k="${kind}" data-b="${b.id}">✔ End ${name}</button></div>`;
+}
+function wireTasks(el, reload) {
+  $$('[data-hoa]', el).forEach((x) => (x.onclick = () => {
+    const w = modal(`<h3>Approved by head office</h3><label class="field"><span>Who at head office approved?</span><input id="hon" autocomplete="off"></label>
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save</button></div>`);
+    setTimeout(() => $('#hon', w)?.focus(), 50);
+    w.onclick = async (e) => {
+      const k = e.target.closest('[data-x]')?.dataset.x;
+      if (e.target === w || k === 'no') return w.remove();
+      if (k !== 'yes') return;
+      const n = $('#hon', w).value.trim(); if (!n) return toast('Write who approved', 'error');
+      try { await call('stock_approve', { p_bill: Number(x.dataset.hoa), p_source: 'ho', p_ho_name: n }); w.remove(); toast('Approved — now finish the upload'); reload(); }
+      catch (err) { toast(err.message, 'error'); }
+    };
+  }));
+  $$('[data-ts]', el).forEach((x) => (x.onclick = async () => { x.disabled = true; await startTask(x.dataset.ts, Number(x.dataset.b)); reload(); }));
+  $$('[data-tr]', el).forEach((x) => (x.onclick = async () => {
+    try { await call('work_resume', { p_id: Number(x.dataset.tr) }); toast('Resumed'); }
+    catch (e) { toast(e.message.replace(/^BUSY:\d+:/, 'Finish first: '), 'error'); }
+    window.dispatchEvent(new Event('work-changed')); reload();
+  }));
+  $$('[data-te]', el).forEach((x) => (x.onclick = async () => { await endTask({ id: Number(x.dataset.te), kind: x.dataset.k, bill_id: Number(x.dataset.b) }); reload(); }));
+}
+// receiving pauses the running task; afterwards it offers to resume
+async function receiveFlow(inp, ask, save, reload) {
+  const f = inp.files[0]; if (!f) return;
+  const started = inp._st || new Date();
+  const age = Math.max(0, Math.round((Date.now() - (f.lastModified || Date.now())) / 1000));
+  const paused = await pauseForReceive();
+  const got = await ask();
+  if (!got) { inp.value = ''; await offerResume(paused); return; }
+  const lab = inp.closest('label'); lab.classList.add('busy'); lab.firstChild.textContent = 'Saving… ';
+  try {
+    const [path, loc] = await Promise.all([uploadImage(f, 'whbills'), getLoc(5000)]);
+    await save(got, path, age, loc, started.toISOString());
+    toast(age > 300 ? '⚠ Received — but the photo was not taken just now (it is marked)' : 'Received');
+  } catch (e) { toast(e.message, 'error'); }
+  await offerResume(paused);
+  reload();
+}
+
 // regular stock bills delivered by the distributor: expected → receive (photo + bill no) → put away
 export async function stockList(el, area, reload) {
-  const d = await call('stock_store', { p_wh: area ? Number(area) : null });
-  const open = d.bills.filter((b) => !b.put_away_at), done = d.bills.filter((b) => b.put_away_at);
+  const [d] = await Promise.all([call('stock_store', { p_wh: area ? Number(area) : null }), loadBills(area)]);
+  const mine = WB.filter((b) => b.kind === 'stock');
+  const up = mine.filter((b) => !b.upload_end), put = mine.filter((b) => b.upload_end && !b.put_away_at), done = mine.filter((b) => b.put_away_at);
   const office = isOffice();
-  el.innerHTML = `<h3 class="sub">Put away (${open.length})</h3>
-    ${open.map((b) => { const m = minsSince(b.received_at);
-      return `<div class="ocard"><div class="ohead"><div><b>${esc(b.dist || '')}</b> <span class="muted small">Bill ${esc(b.bill_no)} · ${esc(areaName(b.warehouse_id))}</span></div>
-        <span class="chip ${m > target('sputaway') + target('grn') ? 'bad' : ''}">${dur(m)}</span></div>
-        <div class="muted small" style="padding:0 12px">Received ${hm(b.received_at)} by ${esc(b.received_by || '')}${b.cartons ? ` · ${b.cartons} carton(s)` : ''}${b.orders ? ` · PO ${esc(b.orders)}` : ''}
-          · ${b.grn_at ? `<span class="ok-text">GRN in Rio ${hm(b.grn_at)}</span>` : '<span class="warn-text">GRN not seen yet</span>'}${b.photo_age > 300 ? ' · <span class="bad-text">⚠ old photo</span>' : ''}</div>
-        <div class="ofoot"><button class="btn primary wide" data-sput="${b.id}">✔ Put away done</button></div></div>`; }).join('') || '<p class="empty">Nothing to put away.</p>'}
+  const card = (b, kind) => `<div class="ocard"><div class="ohead"><div><b>${esc(b.dist || '')}</b> <span class="muted small">Bill ${esc(b.bill_no)} · ${esc(areaName(b.warehouse_id))}</span></div>
+      <span class="chip">${dur(minsSince(kind === 'upload' ? b.received_at : b.upload_end))}</span></div>
+      <div class="muted small" style="padding:0 12px">Received ${hm(b.received_at)} by ${esc(b.received_by || '')} · ${b.med_count || '?'} medicine(s)${b.amount ? ` · ₹${fmtNum(Math.round(b.amount))}` : ''}${b.delivery_by ? ` · ${esc(b.delivery_by)}` : ''}${b.orders ? ` · PO ${esc(b.orders)}` : ''}
+        ${kind === 'putaway' ? ` · uploaded ${hm(b.upload_end)} by ${esc(b.upload_by || '')}` : ''}${b.photo_age > 300 ? ' · <span class="bad-text">⚠ old photo</span>' : ''}</div>
+      <div class="ofoot">${taskBtns(b, kind)}</div></div>`;
+  el.innerHTML = `<h3 class="sub">Bill upload in Rio (${up.length})</h3>${up.map((b) => card(b, 'upload')).join('') || '<p class="empty">No bill waiting for upload.</p>'}
+    <h3 class="sub">Put away (${put.length})</h3>${put.map((b) => card(b, 'putaway')).join('') || '<p class="empty">Nothing to put away.</p>'}
     <h3 class="sub">Expected from distributors (${d.expected.length})</h3>
     ${d.expected.map((x) => `<div class="ocard"><div class="ohead"><div><b>${esc(x.dist || '')}</b> <span class="muted small">${esc(areaName(x.warehouse_id))}</span></div>
         ${x.due ? `<span class="chip ${Date.parse(x.due) < Date.now() ? 'bad' : ''}">${Date.parse(x.due) < Date.now() ? 'Late' : 'Due'} ${hm(x.due)}</span>` : ''}</div>
@@ -175,13 +238,11 @@ export async function stockList(el, area, reload) {
         ${office || !ops.me.area ? `<select id="sow">${ops.warehouses.map((w) => opt(w.id, w.name, area)).join('')}</select>` : ''}
         <label class="btn wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="other" hidden></label></div></div>
     <h3 class="sub">Put away today (${done.length})</h3>
-    ${done.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Distributor</th><th>Bill</th><th>Received</th><th>GRN</th><th>Put away</th></tr>
-      ${done.map((b) => `<tr><td>${esc(b.dist || '')}</td><td>${esc(b.bill_no)}</td><td>${hm(b.received_at)} ${esc(b.received_by || '')}</td><td>${b.grn_at ? hm(b.grn_at) : '—'}</td><td>${hm(b.put_away_at)} ${esc(b.put_away_by || '')}</td></tr>`).join('')}</table></div>` : '<p class="muted small">None yet.</p>'}`;
-  $$('[data-sput]', el).forEach((b) => (b.onclick = async () => {
-    try { await call('stock_put_away', { p_bill: Number(b.dataset.sput) }); toast('Put away'); reload(); } catch (e) { toast(e.message, 'error'); }
-  }));
-  $$('[data-srcv]', el).forEach((inp) => (inp.onchange = async () => {
-    const f = inp.files[0]; if (!f) return;
+    ${done.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Distributor</th><th>Bill</th><th>Received</th><th>Upload</th><th>Put away</th></tr>
+      ${done.map((b) => `<tr><td>${esc(b.dist || '')}</td><td>${esc(b.bill_no)}</td><td>${hm(b.received_at)} ${esc(b.received_by || '')}</td><td>${hm(b.upload_start)}–${hm(b.upload_end)} ${esc(b.upload_by || '')}</td><td>${hm(b.putaway_start)}–${hm(b.put_away_at)}</td></tr>`).join('')}</table></div>` : '<p class="muted small">None yet.</p>'}`;
+  wireTasks(el, reload);
+  $$('label.cam', el).forEach((l) => (l.onclick = () => { const i = l.querySelector('input'); if (i) i._st = new Date(); }));
+  $$('[data-srcv]', el).forEach((inp) => (inp.onchange = () => {
     let dist = inp.dataset.srcv, wh = inp.dataset.wh;
     if (dist === 'other') {
       const n = ($('#sod', el).value || '').trim().toLowerCase(), dd = ops.distributors.find((x) => x.name.toLowerCase() === n);
@@ -189,22 +250,17 @@ export async function stockList(el, area, reload) {
       dist = dd.id; wh = $('#sow', el)?.value || ops.me.area || area;
     }
     if (!wh) { inp.value = ''; return toast('Choose the area', 'error'); }
-    const age = Math.max(0, Math.round((Date.now() - (f.lastModified || Date.now())) / 1000));
-    const got = await billNoBox('', true);
-    if (!got) { inp.value = ''; return; }
-    const lab = inp.closest('label'); lab.classList.add('busy'); lab.firstChild.textContent = 'Saving… ';
-    try {
-      const [path, loc] = await Promise.all([uploadImage(f, 'whbills'), getLoc(5000)]);
-      await call('stock_receive', { p_wh: Number(wh), p_dist: Number(dist), p_bill: got.bill, p_photo: path, p_age: age, p_loc: loc, p_cartons: got.cartons });
-      toast(age > 300 ? '⚠ Received — but the photo was not taken just now (it is marked)' : 'Received — put it away, then tap Put away');
-      reload();
-    } catch (e) { toast(e.message, 'error'); reload(); }
+    const meds = d.expected.find((x) => String(x.distributor_id) === String(dist) && String(x.warehouse_id) === String(wh))?.meds;
+    receiveFlow(inp, () => billNoBox('', true, { meds, by: 'Distributor' }),
+      (g, path, age, loc, st) => call('stock_receive', { p_wh: Number(wh), p_dist: Number(dist), p_bill: g.bill, p_photo: path, p_age: age, p_loc: loc, p_cartons: g.cartons,
+        p_meds: g.meds, p_amount: g.amount, p_by: g.by, p_started: st }), reload);
   }));
-  return { put: open.length };
+  return { put: put.length };
 }
 
 // warehouse: one card per distributor bill (= one placed order)
-function billList(el, sel, mode, lines, reload) {
+async function billList(el, sel, mode, lines, reload) {
+  if (mode !== 'recv') await loadBills(isOffice() ? null : ops.me.area);
   const pri = (l) => (whStep(l).key === 'carry' ? 2 : l.o_wh_handover_at ? 0 : 1);   // handed over first, still on the way last
   const bills = [...groupBy(sel, 'place_id').values()].sort((a, b) => pri(a[0]) - pri(b[0]) || lateBy(b[0]) - lateBy(a[0]) || Date.parse(whStep(a[0]).from || 0) - Date.parse(whStep(b[0]).from || 0));
   el.innerHTML = bills.map((ls) => {
@@ -215,28 +271,21 @@ function billList(el, sel, mode, lines, reload) {
     const got = (l) => (l.pickup_short ? ` <span class="chip warn small">got ${fmtNum(l.picked_qty)} of ${fmtNum(Number(l.qty) + Number(l.pickup_short))}</span>` : '');
     let foot = '';
     if (mode === 'recv') foot = `<label class="btn primary wide cam">📷 Receive — take photo of the bill<input type="file" accept="image/*" capture="environment" data-rcv="${l0.place_id}" hidden></label>`;
-    if (mode === 'bill') foot = `<div class="muted small">Received ${hm(l0.o_wh_received_at)} by ${esc(l0.o_wh_received_by || '')} ${l0.o_wh_bill_path ? `· <a href="#" data-ph="${esc(l0.o_wh_bill_path)}">see bill photo</a>` : ''}</div>
-      <div class="row"><button class="btn" data-wrong="${l0.place_id}">Some wrong / missing</button><button class="btn primary" data-ok="${l0.place_id}">✔ Entered in Rio — all OK</button></div>`;
-    if (mode === 'put') foot = `<div class="muted small">Bill entered ${hm(l0.o_bill_entered_at)}</div><button class="btn primary wide" data-put="${l0.place_id}">✔ Put away done</button>`;
+    const wb = WB.find((b) => String(b.ops_order_id) === String(l0.place_id));
+    if (mode === 'bill') foot = `<div class="muted small">Received ${hm(l0.o_wh_received_at)} by ${esc(l0.o_wh_received_by || '')}${wb ? ` · ${wb.med_count || '?'} medicine(s)${wb.amount ? ` · ₹${fmtNum(Math.round(wb.amount))}` : ''}` : ''} ${l0.o_wh_bill_path ? `· <a href="#" data-ph="${esc(l0.o_wh_bill_path)}">see bill photo</a>` : ''}</div>${taskBtns(wb, 'upload')}`;
+    if (mode === 'put') foot = `<div class="muted small">Bill uploaded ${hm(l0.o_bill_entered_at)}</div>${taskBtns(wb, 'putaway')}`;
     return `<div class="ocard"><div class="ohead"><div><b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')}${l0.invoice_no ? ` · Inv ${esc(l0.invoice_no)}` : ''} · ${esc(areaName(l0.warehouse_id))}</span></div>${wChip(l0)}</div>
       <div class="muted small" style="padding:0 12px">${from}</div>
       ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)} ${esc(l.customer || '')}</span>${got(l)}`)).join('')}
       <div class="ofoot">${foot}</div></div>`;
   }).join('');
   const byPlace = (id) => sel.filter((l) => String(l.place_id) === String(id));
-  $$('[data-rcv]', el).forEach((inp) => (inp.onchange = async () => {
-    const f = inp.files[0]; if (!f) return;
-    const age = Math.max(0, Math.round((Date.now() - (f.lastModified || Date.now())) / 1000));
-    const l0 = byPlace(inp.dataset.rcv)[0] || {};
-    const got = await billNoBox(l0.invoice_no || '', false);
-    if (!got) { inp.value = ''; return; }
-    const lab = inp.closest('label'); lab.classList.add('busy'); lab.firstChild.textContent = 'Saving… ';
-    try {
-      const [path, loc] = await Promise.all([uploadImage(f, 'whbills'), getLoc(5000)]);
-      await call('ops_wh_receive', { p_order: Number(inp.dataset.rcv), p_photo: path, p_age: age, p_loc: loc, p_bill: got.bill });
-      toast(age > 300 ? '⚠ Received — but the photo was not taken just now (it is marked)' : 'Received');
-      reload();
-    } catch (e) { toast(e.message, 'error'); reload(); }
+  $$('label.cam', el).forEach((l) => (l.onclick = () => { const i = l.querySelector('input'); if (i) i._st = new Date(); }));
+  $$('[data-rcv]', el).forEach((inp) => (inp.onchange = () => {
+    const ls = byPlace(inp.dataset.rcv), l0 = ls[0] || {};
+    const by = l0.delivery === 'direct' ? 'Distributor' : l0.delivery === 'porter' ? 'Porter' : `Delivery boy: ${l0.o_wh_handover_by || l0.carrier_name || l0.pilot_name || ''}`;
+    receiveFlow(inp, () => billNoBox(l0.invoice_no || '', false, { meds: ls.length, by }),
+      (g, path, age, loc, st) => call('ops_wh_receive', { p_order: Number(inp.dataset.rcv), p_photo: path, p_age: age, p_loc: loc, p_bill: g.bill, p_meds: g.meds, p_amount: g.amount, p_by: g.by, p_started: st }), reload);
   }));
   $$('[data-ph]', el).forEach((a) => (a.onclick = async (e) => { e.preventDefault(); const u = await fileUrl(a.dataset.ph); if (u) window.open(u, '_blank'); else toast('Photo not found', 'error'); }));
   $$('[data-ok]', el).forEach((b) => (b.onclick = async () => {
@@ -261,10 +310,7 @@ function billList(el, sel, mode, lines, reload) {
       catch (err) { toast(err.message, 'error'); }
     };
   }));
-  $$('[data-put]', el).forEach((b) => (b.onclick = async () => {
-    try { await call('ops_put_away', { p_order: Number(b.dataset.put) }); toast('Put away'); reload(); }
-    catch (e) { toast(e.message, 'error'); }
-  }));
+  wireTasks(el, reload);
   wireMore(el, lines, reload);
 }
 
@@ -490,7 +536,7 @@ export async function drawPilot(el) {
   }, 30000);
 }
 
-const STORE_TABS = [['recv', 'Receive bill'], ['bill', 'Rio entry'], ['put', 'Put away'], ['call', 'Call customer'], ['stock', 'Stock bills'], ['wait', 'Waiting'], ['done', 'Done today']];
+const STORE_TABS = [['recv', 'Receive bill'], ['bill', 'Bill upload'], ['put', 'Put away'], ['call', 'Call customer'], ['stock', 'Stock bills'], ['wait', 'Waiting'], ['done', 'Done today']];
 let storeTab = 'recv', storeArea = '';
 export async function drawStore(el) {
   const office = isOffice();

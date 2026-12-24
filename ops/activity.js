@@ -1,9 +1,9 @@
 // Activity (Admin / Manager): what each delivery boy and each warehouse person did on one day, from their taps.
-import { esc, $, $$, fmtNum } from '../js/ui.js';
+import { esc, $, $$, fmtNum, downloadExcel } from '../js/ui.js';
 import { ops, areaName, call, opt, hm, dur, target, farText } from './lib.js';
 
 const istDay = (d = new Date()) => new Date(d.getTime() + 330 * 60000).toISOString().slice(0, 10);
-const A = { day: '', area: '', tab: 'boys' };
+const A = { day: '', area: '', tab: 'time' };
 const mins = (a, b) => (a && b ? (Date.parse(b) - Date.parse(a)) / 60000 : null);
 const avg = (xs) => { const v = xs.filter((x) => x != null); return v.length ? v.reduce((t, x) => t + x, 0) / v.length : null; };
 const D = (m) => (m == null ? '—' : dur(m));
@@ -11,18 +11,19 @@ const mapLink = (loc) => (loc?.lat ? ` <a href="https://maps.google.com/?q=${loc
 
 export async function drawActivity(el) {
   if (!A.day) A.day = istDay();
-  const data = await call('ops_activity', { p_day: A.day, p_warehouse_id: A.area ? Number(A.area) : null });
+  const data = A.tab === 'time' ? await call('work_report', { p_from: A.day, p_to: A.day, p_wh: A.area ? Number(A.area) : null })
+    : await call('ops_activity', { p_day: A.day, p_warehouse_id: A.area ? Number(A.area) : null });
   el.innerHTML = `<div class="ohdr"><h2>Activity</h2>
       <input type="date" id="ad" value="${A.day}">
       <select id="aa"><option value="">All areas</option>${ops.warehouses.map((w) => opt(w.id, w.name, A.area)).join('')}</select>
       <button class="btn ghost small" id="rf">Refresh</button></div>
-    <div class="tabs2"><button data-t="boys" class="${A.tab === 'boys' ? 'on' : ''}">🛵 Delivery boys</button><button data-t="wh" class="${A.tab === 'wh' ? 'on' : ''}">🏬 Warehouse team</button></div>
+    <div class="tabs2"><button data-t="time" class="${A.tab === 'time' ? 'on' : ''}">⏱ Team time</button><button data-t="boys" class="${A.tab === 'boys' ? 'on' : ''}">🛵 Delivery boys</button><button data-t="wh" class="${A.tab === 'wh' ? 'on' : ''}">🏬 Warehouse bills</button></div>
     <div id="ab"></div>`;
   $('#ad', el).onchange = (e) => { A.day = e.target.value || istDay(); drawActivity(el); };
   $('#aa', el).onchange = (e) => { A.area = e.target.value; drawActivity(el); };
   $('#rf', el).onclick = () => drawActivity(el);
   $$('.tabs2 button', el).forEach((b) => (b.onclick = () => { A.tab = b.dataset.t; drawActivity(el); }));
-  (A.tab === 'boys' ? boys : warehouse)($('#ab', el), data);
+  ({ boys, wh: warehouse, time: teamTime })[A.tab]($('#ab', el), data);
 }
 
 // ---------- delivery boys ----------
@@ -110,4 +111,64 @@ function warehouse(box, data) {
       <td>${b.bill_entered_at ? `${hm(b.bill_entered_at)} · ${esc(b.bill_entered_by || '')}` : ''}</td><td>${cell(mins(b.wh_received_at, b.bill_entered_at), 'bill')}</td>
       <td>${b.put_away_at ? `${hm(b.put_away_at)} · ${esc(b.put_away_by || '')}` : ''}</td><td>${cell(mins(b.bill_entered_at, b.put_away_at), 'putaway')}</td>
       <td>${D(mins(b.wh_received_at, b.put_away_at))}</td></tr>`).join('')}</table></div>`;
+}
+
+// ---------- team time: start / end of every activity, breaks, no work, gaps ----------
+const KC = { receive: '#5DCAA5', upload: '#7F77DD', putaway: '#EF9F27', break: '#F09595', nowork: '#B3B3B3' };
+const KN = { receive: 'Receive', upload: 'Bill upload', putaway: 'Put away', break: 'Break', nowork: 'No work' };
+function teamTime(box, data) {
+  const logs = data.logs || [];
+  if (!logs.length) { box.innerHTML = '<p class="empty">Nobody tapped Start duty or any task on this day.</p>'; return; }
+  const d0 = Date.parse(new Date(`${A.day}T00:00:00+05:30`)), d1 = d0 + 864e5, now = Date.now();
+  const clip = (t) => Math.min(Math.max(t, d0), Math.min(d1, now));
+  const pausedNow = (l) => (l.pauses || []).filter((p) => !p.until).reduce((t, p) => t + (now - Date.parse(p.at)) / 1000, 0);
+  const net = (l) => Math.max(0, ((l.ended_at ? Date.parse(l.ended_at) : now) - Date.parse(l.started_at)) / 60000 - ((l.paused_sec || 0) + (l.ended_at ? 0 : pausedNow(l))) / 60);
+  const people = new Map();
+  logs.forEach((l) => { if (!people.has(l.user_id)) people.set(l.user_id, { name: l.name, role: l.role, logs: [] }); people.get(l.user_id).logs.push(l); });
+  const rows = [...people.values()].map((p) => {
+    const duty = p.logs.filter((l) => l.kind === 'duty');
+    const dutyMin = duty.reduce((t, l) => t + Math.max(0, (clip(l.ended_at ? Date.parse(l.ended_at) : now) - clip(Date.parse(l.started_at))) / 60000), 0);
+    const of = (k) => p.logs.filter((l) => l.kind === k);
+    const sum = (ls) => ls.reduce((t, l) => t + net(l), 0);
+    const up = of('upload').filter((l) => l.status === 'done'), pa = of('putaway').filter((l) => l.status === 'done'), rc = of('receive');
+    const work = sum(of('upload')) + sum(of('putaway')) + sum(rc), brk = sum(of('break')), idle = sum(of('nowork'));
+    const meds = up.reduce((t, l) => t + (l.meds || 0), 0), upMin = sum(up);
+    const drafts = up.filter((l) => l.end_type === 'draft').length;
+    const forgot = p.logs.filter((l) => l.kind !== 'duty' && l.status !== 'done' && net(l) > 120);
+    const start = Math.min(...p.logs.map((l) => clip(Date.parse(l.started_at)))), end = Math.max(...p.logs.map((l) => clip(l.ended_at ? Date.parse(l.ended_at) : now)));
+    return { ...p, drafts, dutyMin, work, brk, idle, gap: Math.max(0, dutyMin - work - brk - idle), up, pa, rc, meds, upMin, forgot, start, end,
+      avgUp: up.length ? sum(up) / up.length : null, avgPa: pa.length ? sum(pa) / pa.length : null, avgRc: rc.length ? sum(rc) / rc.length : null };
+  }).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const s0 = Math.min(...rows.map((r) => r.start)), s1 = Math.max(...rows.map((r) => r.end)), span = Math.max(s1 - s0, 36e5);
+  const pos = (t) => ((clip(t) - s0) / span) * 100;
+  const bar = (r) => {
+    const segs = r.logs.map((l) => { const a = pos(Date.parse(l.started_at)), b = pos(l.ended_at ? Date.parse(l.ended_at) : now);
+      return l.kind === 'duty' ? `<div class="tseg duty" style="left:${a}%;width:${Math.max(b - a, 0.3)}%"></div>`
+        : `<div class="tseg" title="${esc(`${KN[l.kind] || l.kind}${l.sub ? ` (${l.sub})` : ''}${l.label ? ` — ${l.label}` : ''} ${hm(l.started_at)}–${l.ended_at ? hm(l.ended_at) : 'now'}`)}" style="left:${a}%;width:${Math.max(b - a, 0.4)}%;background:${KC[l.kind] || '#999'}"></div>`
+        + (l.pauses || []).map((p) => { const pa = pos(Date.parse(p.at)), pb = pos(p.until ? Date.parse(p.until) : now); return `<div class="tseg pz" title="Paused: ${esc(p.reason || '')}" style="left:${pa}%;width:${Math.max(pb - pa, 0.3)}%"></div>`; }).join(''); }).join('');
+    return `<div class="tbar">${segs}</div>`;
+  };
+  const hours = []; for (let t = Math.ceil(s0 / 36e5) * 36e5; t <= s1; t += 36e5) hours.push(t);
+  const cell = (m) => (m == null ? '—' : dur(m));
+  box.innerHTML = `<div class="tlegend">${Object.entries(KN).map(([k, n]) => `<span><i style="background:${KC[k]}"></i>${n}</span>`).join('')}<span><i class="pzl"></i>Paused</span><span><i class="dutyl"></i>On duty, nothing tapped</span></div>
+    <div class="ttl"><div class="tscale">${hours.map((t) => `<span style="left:${pos(t)}%">${new Date(t).toLocaleTimeString('en-IN', { hour: 'numeric' })}</span>`).join('')}</div>
+      ${rows.map((r) => `<div class="trow"><div class="tname"><b>${esc(r.name)}</b><span class="muted small">${esc(r.role || '')}</span></div>${bar(r)}</div>`).join('')}</div>
+    <div class="scroll"><table class="tbl compact"><tr><th>Person</th><th class="num">On duty</th><th class="num">Working</th><th class="num">Bills received</th><th class="num">Bills uploaded</th><th class="num">Avg upload</th>
+      <th class="num">Bills put away</th><th class="num">Avg put away</th><th class="num">Medicines / hour (upload)</th><th class="num">Break</th><th class="num">No work</th><th class="num">Gaps</th><th>Check</th></tr>
+      ${rows.map((r) => `<tr><td><b>${esc(r.name)}</b></td><td class="num">${cell(r.dutyMin)}</td><td class="num">${cell(r.work)}</td><td class="num">${r.rc.length}${r.avgRc ? ` <span class="muted small">(${dur(r.avgRc)})</span>` : ''}</td>
+        <td class="num">${r.up.length - r.drafts}${r.drafts ? ` <span class="muted small">+${r.drafts} draft</span>` : ''}</td><td class="num">${cell(r.avgUp)}</td><td class="num">${r.pa.length}</td><td class="num">${cell(r.avgPa)}</td>
+        <td class="num">${r.upMin > 5 ? fmtNum(Math.round(r.meds / (r.upMin / 60))) : '—'}</td><td class="num">${cell(r.brk)}</td><td class="num">${cell(r.idle)}</td>
+        <td class="num ${r.gap > 30 ? 'bad-text' : ''}">${cell(r.gap)}</td>
+        <td>${r.forgot.map((l) => `<span class="chip bad small">${esc(KN[l.kind] || l.kind)} open ${dur(net(l))} — forgot to end?</span>`).join(' ')}</td></tr>`).join('')}</table></div>
+    <button class="btn small" id="txl">⬇ Download Excel (every start / end)</button>`;
+  $('#txl', box).onclick = () => {
+    const t = (v) => (v ? new Date(v).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit' }) : '');
+    downloadExcel(`team-time-${A.day}.xlsx`, {
+      Summary: [['Person', 'Role', 'On duty (min)', 'Working (min)', 'Bills received', 'Bills uploaded', 'Avg upload (min)', 'Bills put away', 'Avg put away (min)', 'Break (min)', 'No work (min)', 'Gaps (min)'],
+        ...rows.map((r) => [r.name, r.role, Math.round(r.dutyMin), Math.round(r.work), r.rc.length, r.up.length, r.avgUp == null ? '' : Math.round(r.avgUp), r.pa.length, r.avgPa == null ? '' : Math.round(r.avgPa), Math.round(r.brk), Math.round(r.idle), Math.round(r.gap)])],
+      Activities: [['Person', 'Activity', 'Break type', 'Bill', 'Start', 'End', 'Paused (min)', 'Net time (min)', 'Pauses'],
+        ...logs.map((l) => [l.name, KN[l.kind] || 'Duty', l.sub || '', l.label || '', t(l.started_at), t(l.ended_at), Math.round((l.paused_sec || 0) / 60), Math.round(net(l)),
+          (l.pauses || []).map((p) => `${t(p.at)}–${t(p.until)} ${p.reason || ''}`).join(' | ')])],
+    });
+  };
 }

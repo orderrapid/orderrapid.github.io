@@ -1,4 +1,4 @@
-// Place order: call one distributor, tick what he has, place one order. Placed lines leave the list.
+// Place order: call one distributor, type the qty he gives, place one order. Placed lines leave the list.
 import { esc, $, $$, toast, fmtNum, confirmBox } from '../js/ui.js';
 import { ops, areaName, call, opt, VIA, hm, dur, minsSince, promise, lateBy, attention, waLink, fileUrl, target } from './lib.js';
 import { loadBoard } from './field.js';
@@ -56,32 +56,33 @@ export async function drawPlace(el) {
       <b>Calling now:</b>
       <input id="fd" list="dlist" placeholder="Type the distributor you are calling" value="${esc(S.dist)}">
       <datalist id="dlist">${ops.distributors.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
-      ${d && S.started ? `<span class="chip warn" id="tmr">Started ${hm(S.started)} · ${dur(minsSince(S.started))}</span>` : '<span class="muted small">choose him, then tick what he has</span>'}
+      ${d && S.started ? `<span class="chip warn" id="tmr">Started ${hm(S.started)} · ${dur(minsSince(S.started))}</span>` : '<span class="muted small">choose him, then type the qty he gives</span>'}
     </div>
     ${shown.length ? `<div class="scroll"><table class="tbl compact ptab">
-      <tr><th></th><th>Order #</th><th>Order Date &amp; Time</th><th>Scheduled Date &amp; Time</th><th>Customer Name</th><th>Customer Phone</th><th>Item Name</th><th>Pack Size</th><th class="num">Qty</th><th>Ordering</th><th></th></tr>
+      <tr><th>Order #</th><th>Order Date &amp; Time</th><th>Scheduled Date &amp; Time</th><th>Customer Name</th><th>Customer Phone</th><th>Item Name</th><th>Pack Size</th><th class="num">Qty</th><th>Ordering qty (type)</th><th></th></tr>
       ${shown.map((l) => {
         const t = S.tick.get(l.id), who = others[l.id], pr = promise(l), att = attention(l);
         const less = t && l.qty != null && Number(t.qty) < Number(l.qty);
-        return `<tr data-id="${l.id}" class="${t ? 'on' : ''}">
-          <td><input type="checkbox" class="tk" ${t ? 'checked' : ''} ${d ? '' : 'disabled title="Choose the distributor first"'}></td>
+        return `<tr data-id="${l.id}" class="${t ? 'on' : ''} ${less ? 'qwarn' : ''}">
           <td>${esc(l.order_no)}</td><td class="nowrap">${dt(l.rio_created_at) || '<span class="muted">—</span>'}</td>
           <td class="nowrap ${pr ? (pr.cls === 'bad' ? 'bad-text' : pr.cls === 'warn' ? 'warn-text' : '') : ''}">${l.scheduled_at ? dt(l.scheduled_at) : '<span class="muted">Unscheduled</span>'}</td>
           <td>${esc(l.customer || '')}${l.rx ? ' <span class="chip info">Rx</span>' : ''}</td><td>${esc(l.phone || '')}</td>
           <td>${esc(l.item_name)}${l.split_from ? ' <span class="chip">rest</span>' : ''}${att.map((a) => `<div class="chip bad small">${esc(a)}${l.problem_note ? ` — ${esc(l.problem_note)}` : ''}</div>`).join('')}
             ${pr && pr.cls !== 'ok' ? `<div class="chip ${pr.cls} small">${esc(pr.left < 0 ? `Late ${dur(-pr.left)}` : `${dur(pr.left)} left`)}</div>` : ''}${l.rio_dist ? `<div class="muted small">Rio: ${esc(l.rio_dist)}</div>` : ''}</td>
           <td>${esc(l.pack || '')}</td><td class="num"><b>${fmtNum(l.qty)}</b></td>
-          <td>${t ? `<input type="number" class="oq" min="1" step="1" value="${t.qty}">` : ''}</td>
+          <td><input type="number" class="oq" min="0" step="1" inputmode="numeric" value="${t ? t.qty : ''}" placeholder="—" data-need="${l.qty ?? ''}" ${d ? '' : 'disabled title="Choose the distributor you are calling first"'}>
+            ${less ? `<div class="small warn-text">less than needed (${fmtNum(l.qty)})</div>` : ''}</td>
           <td class="small">${who ? `<span class="muted">${esc(who)} is ordering this</span>` : ''}
+            ${t ? '' : `<button type="button" class="linkbtn small" data-sh="${l.id}">Short in market?</button>`}
             ${less ? `<div class="rest"><b>${fmtNum(l.qty - t.qty)} more needed:</b>
               <label><input type="radio" name="r${l.id}" value="another" ${t.rest === 'another' ? 'checked' : ''}> another distributor</label>
               <label><input type="radio" name="r${l.id}" value="short" ${t.rest === 'short' ? 'checked' : ''}> short in market</label></div>` : ''}</td></tr>`;
       }).join('')}</table></div>
-      <div class="row" style="margin:8px 0"><button class="btn ghost small" id="mshort">Mark ticked as short…</button><span class="muted small">${shown.length} medicine(s) left in ${esc(areaName(S.area))}</span></div>`
+      <div class="row" style="margin:8px 0"><span class="muted small">${shown.length} medicine(s) left in ${esc(areaName(S.area))}</span></div>`
       : `<p class="empty">Nothing left to order${S.area ? ` in ${esc(areaName(S.area))}` : ''}${S.odate || S.sdate ? ' for these dates' : ''}. 👍</p>`}
     ${d ? `<div class="ocard dcard">
       <div class="ohead"><b>Order to ${esc(d.name)} — ${ticked.length} medicine(s)</b><span class="muted small">${fmtNum(ticked.reduce((s, l) => s + Number(S.tick.get(l.id).qty || 0), 0))} qty</span></div>
-      ${ticked.map((l) => `<div class="oline"><div class="oname">${esc(l.order_no)} · ${esc(l.item_name)} <span class="muted small">${esc(l.pack || '')}</span></div><div class="oqty">${fmtNum(S.tick.get(l.id).qty)}</div></div>`).join('') || '<p class="muted small">Tick the medicines he has in the list above.</p>'}
+      ${ticked.map((l) => `<div class="oline"><div class="oname">${esc(l.order_no)} · ${esc(l.item_name)} <span class="muted small">${esc(l.pack || '')}</span></div><div class="oqty">${fmtNum(S.tick.get(l.id).qty)}</div></div>`).join('') || '<p class="muted small">Type the qty he gives in the list above.</p>'}
       ${S.extra.map((x, i) => `<div class="oline"><div class="oname">${esc(x.name)} <span class="muted small">${esc(x.pack || '')}</span> <span class="chip warn small">Extra — minimum order</span></div>
         <div class="oqty"><input type="number" class="xq" data-i="${i}" min="1" step="1" value="${x.qty}"> <button class="btn ghost small" data-xr="${i}" aria-label="Remove">✕</button></div></div>`).join('')}
       <div class="xadd"><input id="xs" placeholder="+ Add extra item (for stock) — type medicine name" autocomplete="off"><div id="xl" class="xlist"></div></div>
@@ -118,22 +119,32 @@ export async function drawPlace(el) {
     if (nd.name !== S.dist) { releaseAll(); S.dist = nd.name; S.started = new Date().toISOString(); S.invoice = ''; }
     redraw();
   };
-  $$('.tk', el).forEach((c) => (c.onchange = async () => {
-    const id = Number(c.closest('tr').dataset.id), l = lines.find((x) => x.id === id);
-    if (c.checked) {
-      if (others[id] && !(await confirmBox({ title: 'Someone else is ordering this', html: `<p>${esc(others[id])} has ticked <b>${esc(l.item_name)}</b> for #${esc(l.order_no)} right now. Tick it anyway?</p>`, ok: 'Tick anyway' }))) { c.checked = false; return; }
-      S.tick.set(id, { qty: Number(l.qty) || 1, rest: '' });
-    } else S.tick.delete(id);
-    call('ops_claim', { p_ids: [id], p_on: c.checked }).then((o) => { others = o; }).catch(() => {});
-    redraw();
-  }));
-  $$('.oq', el).forEach((i) => (i.onchange = () => {
-    const id = Number(i.closest('tr').dataset.id), l = lines.find((x) => x.id === id), t = S.tick.get(id);
-    let v = Math.round(Number(i.value));
-    if (!(v > 0)) { toast('Qty must be more than 0 — untick it if he has none', 'error'); v = t.qty; }
-    if (l.qty != null && v > Number(l.qty)) { toast(`Only ${fmtNum(l.qty)} needed`, 'error'); v = Number(l.qty); }
-    t.qty = v; if (v >= Number(l.qty)) t.rest = '';
-    redraw();
+  // typing the qty selects the medicine for the distributor being called; empty / 0 = not ordered
+  $$('.oq', el).forEach((i) => {
+    i.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); i.blur(); } };
+    i.onchange = async () => {
+      const id = Number(i.closest('tr').dataset.id), l = lines.find((x) => x.id === id), t = S.tick.get(id);
+      const all = $$('.oq:not([disabled])', el), next = all[all.indexOf(i) + 1]?.closest('tr')?.dataset.id;
+      let v = Math.max(Math.round(Number(i.value) || 0), 0);
+      if (!v) {
+        if (t) { S.tick.delete(id); call('ops_claim', { p_ids: [id], p_on: false }).then((o) => { others = o; }).catch(() => {}); }
+      } else {
+        if (l.qty != null && v > Number(l.qty)) { toast(`${l.item_name}: only ${fmtNum(l.qty)} needed for this customer — set to ${fmtNum(l.qty)}`, 'error'); v = Number(l.qty); }
+        if (!t) {
+          if (others[id] && !(await confirmBox({ title: 'Someone else is ordering this', html: `<p>${esc(others[id])} is ordering <b>${esc(l.item_name)}</b> for #${esc(l.order_no)} right now. Order it anyway?</p>`, ok: 'Order anyway' }))) { i.value = ''; return; }
+          S.tick.set(id, { qty: v, rest: '' });
+          call('ops_claim', { p_ids: [id], p_on: true }).then((o) => { others = o; }).catch(() => {});
+        } else { t.qty = v; if (l.qty == null || v >= Number(l.qty)) t.rest = ''; }
+      }
+      await redraw();
+      if (next) { const n = document.querySelector(`.ptab tr[data-id="${next}"] .oq`); n?.focus(); n?.select(); }
+    };
+  });
+  $$('[data-sh]', el).forEach((b) => (b.onclick = async () => {
+    const id = Number(b.dataset.sh), l = lines.find((x) => x.id === id);
+    if (!(await confirmBox({ title: 'Mark as short in market?', html: `<p><b>${esc(l.item_name)}</b> for #${esc(l.order_no)} ${esc(l.customer || '')}</p><p class="small">It moves to <b>Short</b>, where you tell the customer (WhatsApp / call + screenshot).</p>`, ok: 'Mark short' }))) return;
+    try { await call('ops_short', { p_ids: [id] }); toast('Moved to Short — tell the customer'); redraw(); }
+    catch (e) { toast(e.message, 'error'); }
   }));
   $$('.rest input', el).forEach((r) => (r.onchange = () => { S.tick.get(Number(r.closest('tr').dataset.id)).rest = r.value; }));
   if ($('#pi', el)) $('#pi', el).oninput = (e) => { S.invoice = e.target.value; };
@@ -173,7 +184,7 @@ export async function drawPlace(el) {
   $$('.prow', el).forEach((r) => (r.onclick = () => { S.openRow = S.openRow === Number(r.dataset.o) ? null : Number(r.dataset.o); redraw(); }));
   if ($('#mshort', el)) $('#mshort', el).onclick = async () => {
     const ids = [...S.tick.keys()].filter((id) => shown.some((l) => l.id === id));
-    if (!ids.length) return toast('Tick the medicines that no distributor has', 'error');
+    if (!ids.length) return toast('Choose the medicines that no distributor has', 'error');
     const names = ids.map((id) => lines.find((l) => l.id === id).item_name);
     if (!(await confirmBox({ title: 'Mark as short in market?', html: `<p>${names.map(esc).join(', ')}</p><p class="small">They move to <b>Short</b>, where you tell the customer (WhatsApp / call + screenshot).</p>`, ok: 'Mark short' }))) return;
     try { await call('ops_short', { p_ids: ids }); ids.forEach((id) => S.tick.delete(id)); toast('Moved to Short — tell the customer'); redraw(); }
@@ -186,7 +197,7 @@ export async function drawPlace(el) {
     if (!S.eta) return toast('Choose the expected delivery (Same day / Next day)', 'error');
     if (S.deliv === 'pilot' && !S.pilot) return toast('Choose the delivery boy', 'error');
     if (S.deliv === 'porter' && !S.porter.trim()) return toast('Type the porter name / booking', 'error');
-    if (S.extra.length && !ticked.length) return toast('Tick at least one customer medicine', 'error');
+    if (S.extra.length && !ticked.length) return toast('Type the qty for at least one customer medicine', 'error');
     $('#pgo', el).disabled = true;
     const morning = S.deliv !== 'direct' && S.when === 'morning';
     try {

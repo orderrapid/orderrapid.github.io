@@ -10,6 +10,7 @@ import { drawUpload, drawPerf, drawProofs, drawSettings } from './admin.js';
 import { drawTracker } from './tracker.js';
 import { drawActivity } from './activity.js';
 import { drawStockBills } from './stockbills.js';
+import { drawWorkBar } from './work.js';
 
 const app = $('#app');
 const ROLE = { admin: 'Admin', manager: 'Manager', purchase: 'Purchase', pilot: 'Pilot', store: 'Store team' };
@@ -58,6 +59,7 @@ async function boot() {
   }
   shell();
   route();
+  drawWorkBar();
   cleanOldFiles();
 }
 
@@ -93,6 +95,7 @@ function shell() {
         <button class="btn ghost small" id="out">Sign out</button>
       </div>
     </header>
+    <div id="workbar" class="workbar"></div>
     <main id="page" class="opage"></main>
     <nav class="obottom">${s.filter((x) => x[0] !== 'upload' || role() === 'store').slice(0, 5).map(([k, l, ic]) => `<a href="#/${k}" data-k="${k}"><i>${ic}</i>${l}</a>`).join('')}</nav>`;
   $('#out').onclick = () => sb.auth.signOut();
@@ -114,6 +117,7 @@ async function route() {
   catch (e) { if (current === el) el.innerHTML = `<div class="card note error">${esc(e.message)}</div>`; }
 }
 export const refresh = () => route();
+window.addEventListener('work-changed', () => { const k = location.hash.replace(/^#\/?/, '').split('?')[0]; if (['', 'store', 'board', 'pickups'].includes(k)) route(); });
 
 // keep lists fresh while the screen is open
 setInterval(() => {

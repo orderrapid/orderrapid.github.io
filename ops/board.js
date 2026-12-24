@@ -6,7 +6,7 @@ import { loadBoard, orderHead, lineRow, timeChip, wireMore, storeList, storeIn, 
 
 const CHIPS = [
   ['attn', 'Needs attention'], ['place', 'Place order'], ['short', 'Short — tell customer'],
-  ['pilot', 'With delivery boy'], ['recv', 'Warehouse receive'], ['bill', 'Rio entry'], ['put', 'Put away'], ['wait', 'Waiting other meds'],
+  ['pilot', 'With delivery boy'], ['recv', 'Warehouse receive'], ['bill', 'Bill upload'], ['put', 'Put away'], ['wait', 'Waiting other meds'],
   ['call', 'Call customer'], ['done', 'Done today'],
 ];
 const STORE_CHIPS = ['recv', 'bill', 'put', 'wait', 'call', 'done'];
