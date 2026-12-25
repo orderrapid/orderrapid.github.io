@@ -1,10 +1,11 @@
 // Upload (Rio list), Score (performance), Proofs (Admin / Manager), Settings (Admin).
-import { esc, $, $$, toast, fmtNum, readExcel, fmtDate } from '../js/ui.js';
+import { esc, $, $$, toast, fmtNum, readExcel, fmtDate, downloadExcel } from '../js/ui.js';
 import { sb, check } from '../js/db.js';
 import { ops, role, isOffice, isBoss, areaName, call, opt, STEP_NAME, hm, fileUrl, target, dur } from './lib.js';
 
 // ---------------- upload ----------------
 let upArea = '';
+const RIO_COLS = ['Scheduled Date & Time', 'Created Date & Time', 'Order #', 'Customer Name', 'Customer Phone', 'Item Name', 'Pack Size', 'Qty', 'Distributor Name', 'Rx', 'Unit Price', 'Line Total'];
 export async function drawUpload(el) {
   const fixed = role() === 'store' && !isOffice() ? String(ops.me.area || '') : '';
   const area = fixed || upArea || '';
@@ -13,6 +14,17 @@ export async function drawUpload(el) {
     <div class="card">
       <p class="small">In Rio, download <b>Distributor Items</b> for one area and drop it here. Upload as often as you like — lines already in the app are only updated, never doubled.
         Lines created before go-live (${fmtDate(ops.settings.go_live)}) are skipped.</p>
+      <details class="fmt" ${ups.some((u) => u.by_name === ops.me.name) ? '' : 'open'}><summary><b>Which file?</b> — format and sample</summary>
+        <ol class="small">
+          <li>In <b>Rio</b>, open <b>Distributor Items</b> (arrangement orders) for <b>one area</b> and press <b>Download / Export</b> (Excel).</li>
+          <li>Do not change the file — upload it as it is. One file per area; upload again any time (2–3 times a day).</li>
+        </ol>
+        <p class="small">The first row must have these columns (sheet "Distributor Items"):</p>
+        <div class="scroll"><table class="tbl compact"><tr>${RIO_COLS.map((c) => `<th>${c}</th>`).join('')}</tr>
+          <tr>${['2026-12-16, 8:53 pm', '2026-12-16, 6:10 pm', '224252', 'Kartik', '98xxxxxx10', 'Concor AM 5 Tablet', '10 Tablet', '1', 'ABC Pharma', 'Yes', '106', '106'].map((v) => `<td class="small">${v}</td>`).join('')}</tr></table></div>
+        <p class="small muted">Scheduled Date & Time can be "Unscheduled". Order #, Item Name and Qty must not be empty.</p>
+        <button class="btn small" id="usample">⬇ Download sample file</button>
+      </details>
       <label class="field"><span>Area</span><select id="ua" ${fixed ? 'disabled' : ''}><option value="">Choose the area…</option>${ops.warehouses.map((w) => opt(w.id, w.name, area)).join('')}</select></label>
       <label class="drop"><input type="file" id="uf" accept=".xlsx,.xls,.csv" hidden><b>Choose the Rio file</b><span class="muted small">distributor-items-…xlsx</span></label>
       <div id="uw"></div>
@@ -22,6 +34,9 @@ export async function drawUpload(el) {
       ${ups.map((u) => `<tr><td>${hm(u.created_at)}</td><td>${esc(areaName(u.warehouse_id))}</td><td class="num">${fmtNum(u.rows)}</td><td class="num">${fmtNum(u.new_lines)}</td>
         <td class="num">${fmtNum(u.gone_lines)}</td><td class="num">${fmtNum(u.skipped_old)}</td><td class="small">${esc(u.by_name || '')}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No uploads yet</td></tr>'}</table></div>`;
   $('#ua', el).onchange = (e) => { upArea = e.target.value; };
+  $('#usample', el).onclick = () => downloadExcel('rio-distributor-items-SAMPLE.xlsx', { 'Distributor Items': [RIO_COLS,
+    ['2026-12-16, 8:53 pm', '2026-12-16, 6:10 pm', '224252', 'Kartik', '9800000010', 'Concor AM 5 Tablet', '10 Tablet', 1, 'ABC Pharma', 'Yes', 106, 106],
+    ['Unscheduled', '2026-12-16, 6:15 pm', '224300', 'Hem Gupta', '9800000011', 'Ublcar Tablet', '10 Tablet', 2, 'ABC Pharma', 'No', 392, 784]] });
   $('#uf', el).onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const wh = fixed || $('#ua', el).value;
@@ -30,7 +45,7 @@ export async function drawUpload(el) {
     w.innerHTML = '<div class="loading">Reading…</div>';
     try {
       const p = await readExcel(f, 'rioarr');
-      if (!p.rows.length) throw new Error('No order lines in this file.');
+      if (!p.rows.length) throw new Error('No order lines found. Is this the Rio "Distributor Items" file? Open "Which file?" above for the format.');
       w.innerHTML = `<p><b>${fmtNum(p.rows.length)}</b> medicines in <b>${fmtNum(p.orders)}</b> orders for <b>${esc(areaName(wh))}</b>.</p>
         <button class="btn primary wide" id="ugo">Upload to ${esc(areaName(wh))}</button>`;
       $('#ugo', el).onclick = async () => {

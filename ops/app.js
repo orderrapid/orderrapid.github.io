@@ -97,7 +97,17 @@ function shell() {
     </header>
     <div id="workbar" class="workbar"></div>
     <main id="page" class="opage"></main>
-    <nav class="obottom">${s.filter((x) => x[0] !== 'upload' || hasJob('store')).slice(0, 5).map(([k, l, ic]) => `<a href="#/${k}" data-k="${k}"><i>${ic}</i>${l}</a>`).join('')}</nav>`;
+    <nav class="obottom">${(s.length <= 5 ? s : s.slice(0, 4)).map(([k, l, ic]) => `<a href="#/${k}" data-k="${k}"><i>${ic}</i>${l}</a>`).join('')}
+      ${s.length > 5 ? '<a href="#" id="more" data-k="more"><i>☰</i>More</a>' : ''}</nav>`;
+  // phone: every screen that does not fit the bottom bar is under "More"
+  if ($('#more')) $('#more').onclick = (e) => {
+    e.preventDefault();
+    const w = document.createElement('div'); w.className = 'modal-wrap';
+    w.innerHTML = `<div class="modal msheet"><h3>All screens</h3>${s.map(([k, l, ic]) => `<a class="mitem" href="#/${k}"><i>${ic}</i> ${l}</a>`).join('')}
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Close</button></div></div>`;
+    document.body.appendChild(w);
+    w.onclick = (ev) => { if (ev.target === w || ev.target.closest('[data-x]') || ev.target.closest('.mitem')) w.remove(); };
+  };
   $('#out').onclick = () => sb.auth.signOut();
 }
 
