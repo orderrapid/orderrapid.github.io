@@ -288,3 +288,9 @@ select.breason.empty, select.btype.empty { border-color: var(--warn); background
 .setall.calling select.empty{border-color:#f59e0b}
 .chip.sheetno{background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe;font-weight:600}.chip.sheetno.old{background:#fff7ed;color:#9a3412;border-color:#fed7aa}
 #sheetF.set{border-color:#6366f1}
+
+/* update 50: less than needed */
+.whybox{display:flex;flex-direction:column;gap:2px;margin-top:4px}
+.whybox .check{font-weight:normal;display:flex;align-items:center;gap:6px;flex-direction:row}
+.whybox .check input{width:auto;margin:0;flex:none}
+.chip.pend{background:#fff3e0;color:#b45309;border:1px solid #f59e0b}
