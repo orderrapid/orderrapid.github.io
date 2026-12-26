@@ -86,7 +86,7 @@ export const storeIn = (l, mode) => {
   if (mode === 'done') return ['done', 'cancelled'].includes(l.status) && !!l.called_at && new Date(l.called_at).toDateString() === new Date().toDateString();
   return l.status === 'open' && l.stage === { wait: 7, call: 8 }[mode];
 };
-const EMPTY = { recv: 'No bill to receive right now.', bill: 'No bill waiting for Rio entry.', put: 'Nothing to put away.', wait: 'Nothing waiting.',
+const EMPTY = { recv: 'No bill to receive right now.', bill: 'No arrangement bill waiting for Rio entry.', put: 'No arrangement bill to put away.', wait: 'Nothing waiting.',
   call: 'No customer to call right now.', done: 'No customer confirmed today yet.' };
 const wChip = (l) => { const w = whStep(l), m = minsSince(w.from), late = Math.max(0, m - target(w.t));
   return `<span class="chip ${late > 0 ? 'bad' : ''}">${late > 0 ? `Late ${dur(late)}` : dur(m)}</span>`; };
@@ -216,19 +216,21 @@ async function receiveFlow(inp, ask, save, reload) {
 }
 
 // regular stock bills delivered by the distributor: expected → receive (photo + bill no) → put away
-export async function stockList(el, area, reload) {
+// part: 'recv' (expected + other distributor) · 'bill' (upload) · 'put' (put away + done today) · undefined = all
+export async function stockList(el, area, reload, part, arrLines = []) {
   const [d] = await Promise.all([call('stock_store', { p_wh: area ? Number(area) : null }), loadBills(area)]);
   const mine = WB.filter((b) => b.kind === 'stock');
   const up = mine.filter((b) => !b.upload_end), put = mine.filter((b) => b.upload_end && !b.put_away_at), done = mine.filter((b) => b.put_away_at);
   const office = isOffice();
-  const card = (b, kind) => `<div class="ocard"><div class="ohead"><div><b>${esc(b.dist || '')}</b> <span class="muted small">Bill ${esc(b.bill_no)} · ${esc(areaName(b.warehouse_id))}</span></div>
+  const card = (b, kind) => `<div class="ocard kreg"><div class="ohead"><div><span class="chip kind reg">🔵 Regular</span> <b>${esc(b.dist || '')}</b> <span class="muted small">Bill ${esc(b.bill_no)} · ${esc(areaName(b.warehouse_id))}</span></div>
       <span class="chip">${dur(minsSince(kind === 'upload' ? b.received_at : b.upload_end))}</span></div>
       <div class="muted small" style="padding:0 12px">Received ${hm(b.received_at)} by ${esc(b.received_by || '')} · ${b.med_count || '?'} medicine(s)${b.amount ? ` · ₹${fmtNum(Math.round(b.amount))}` : ''}${b.delivery_by ? ` · ${esc(b.delivery_by)}` : ''}${b.orders ? ` · PO ${esc(b.orders)}` : ''}
         ${kind === 'putaway' ? ` · uploaded ${hm(b.upload_end)} by ${esc(b.upload_by || '')}` : ''}${b.photo_age > 300 ? ' · <span class="bad-text">⚠ old photo</span>' : ''}</div>
       <div class="ofoot">${taskBtns(b, kind)}</div></div>`;
-  el.innerHTML = `<h3 class="sub">Bill upload in Rio (${up.length})</h3>${up.map((b) => card(b, 'upload')).join('') || '<p class="empty">No bill waiting for upload.</p>'}
-    <h3 class="sub">Put away (${put.length})</h3>${put.map((b) => card(b, 'putaway')).join('') || '<p class="empty">Nothing to put away.</p>'}
-    <h3 class="sub">Expected from distributors (${d.expected.length})</h3>
+  const P = (k) => !part || part === k;
+  el.innerHTML = `${P('bill') ? `${part ? '' : `<h3 class="sub">Bill upload in Rio (${up.length})</h3>`}${up.map((b) => card(b, 'upload')).join('') || '<p class="empty">No regular bill waiting for upload.</p>'}` : ''}
+    ${P('put') ? `${part ? '' : `<h3 class="sub">Put away (${put.length})</h3>`}${put.map((b) => card(b, 'putaway')).join('') || '<p class="empty">No regular bill to put away.</p>'}` : ''}
+    ${P('recv') ? `<h3 class="sub">Expected from distributors (${d.expected.length})</h3>
     ${d.expected.map((x) => `<div class="ocard"><div class="ohead"><div><b>${esc(x.dist || '')}</b> <span class="muted small">${esc(areaName(x.warehouse_id))}</span></div>
         ${x.due ? `<span class="chip ${Date.parse(x.due) < Date.now() ? 'bad' : ''}">${Date.parse(x.due) < Date.now() ? 'Late' : 'Due'} ${hm(x.due)}</span>` : ''}</div>
       <div class="muted small" style="padding:0 12px">${x.orders} order(s) · ${fmtNum(x.meds)} medicines · ordered ${hm(x.first_at)} by ${esc(x.by || '')}</div>
@@ -236,13 +238,13 @@ export async function stockList(el, area, reload) {
     <div class="ocard"><div class="ohead"><b>Bill from another distributor</b></div>
       <div class="ofoot"><input id="sod" list="sodl" placeholder="Distributor name"><datalist id="sodl">${ops.distributors.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
         ${office || !ops.me.area ? `<select id="sow">${ops.warehouses.map((w) => opt(w.id, w.name, area)).join('')}</select>` : ''}
-        <label class="btn wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="other" hidden></label></div></div>
-    <h3 class="sub">Put away today (${done.length})</h3>
+        <label class="btn wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="other" hidden></label></div></div>` : ''}
+    ${P('put') ? `<h3 class="sub">Put away today (${done.length})</h3>
     ${done.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Distributor</th><th>Bill</th><th>Received</th><th>Upload</th><th>Put away</th></tr>
-      ${done.map((b) => `<tr><td>${esc(b.dist || '')}</td><td>${esc(b.bill_no)}</td><td>${hm(b.received_at)} ${esc(b.received_by || '')}</td><td>${hm(b.upload_start)}–${hm(b.upload_end)} ${esc(b.upload_by || '')}</td><td>${hm(b.putaway_start)}–${hm(b.put_away_at)}</td></tr>`).join('')}</table></div>` : '<p class="muted small">None yet.</p>'}`;
+      ${done.map((b) => `<tr><td>${esc(b.dist || '')}</td><td>${esc(b.bill_no)}</td><td>${hm(b.received_at)} ${esc(b.received_by || '')}</td><td>${hm(b.upload_start)}–${hm(b.upload_end)} ${esc(b.upload_by || '')}</td><td>${hm(b.putaway_start)}–${hm(b.put_away_at)}</td></tr>`).join('')}</table></div>` : '<p class="muted small">None yet.</p>'}` : ''}`;
   wireTasks(el, reload);
   $$('label.cam', el).forEach((l) => (l.onclick = () => { const i = l.querySelector('input'); if (i) i._st = new Date(); }));
-  $$('[data-srcv]', el).forEach((inp) => (inp.onchange = () => {
+  $$('[data-srcv]', el).forEach((inp) => (inp.onchange = async () => {
     let dist = inp.dataset.srcv, wh = inp.dataset.wh;
     if (dist === 'other') {
       const n = ($('#sod', el).value || '').trim().toLowerCase(), dd = ops.distributors.find((x) => x.name.toLowerCase() === n);
@@ -250,6 +252,10 @@ export async function stockList(el, area, reload) {
       dist = dd.id; wh = $('#sow', el)?.value || ops.me.area || area;
     }
     if (!wh) { inp.value = ''; return toast('Choose the area', 'error'); }
+    // same distributor also has an arrangement (customer) order to receive: make sure this bill is not for that
+    const arr = [...new Set(arrLines.filter((l) => String(l.warehouse_id) === String(wh) && (String(l.distributor_id) === String(dist) || (l.dist_name || '').toLowerCase() === distName(dist).toLowerCase())).map((l) => l.arr_no))];
+    if (arr.length && !(await confirmBox({ title: 'Which order is this bill for?', ok: 'Regular order', cancel: 'Arrangement bill',
+      html: `<p><b>${esc(distName(dist))}</b> also has an <b>arrangement (customer) order</b> waiting: <b>${esc(arr.join(', '))}</b>.</p><p>Is this bill for the <b>regular</b> stock order?</p><p class="muted small">If it is the arrangement bill, receive it under 🟣 Arrangement Order so the medicines go to the customers.</p>` }))) { inp.value = ''; return; }
     const meds = d.expected.find((x) => String(x.distributor_id) === String(dist) && String(x.warehouse_id) === String(wh))?.meds;
     receiveFlow(inp, () => billNoBox('', true, { meds, by: 'Distributor' }),
       (g, path, age, loc, st) => call('stock_receive', { p_wh: Number(wh), p_dist: Number(dist), p_bill: g.bill, p_photo: path, p_age: age, p_loc: loc, p_cartons: g.cartons,
@@ -262,7 +268,7 @@ export async function stockList(el, area, reload) {
 async function billList(el, sel, mode, lines, reload) {
   if (mode !== 'recv') await loadBills(isOffice() ? null : ops.me.area);
   const pri = (l) => (whStep(l).key === 'carry' ? 2 : l.o_wh_handover_at ? 0 : 1);   // handed over first, still on the way last
-  const bills = [...groupBy(sel, 'place_id').values()].sort((a, b) => pri(a[0]) - pri(b[0]) || lateBy(b[0]) - lateBy(a[0]) || Date.parse(whStep(a[0]).from || 0) - Date.parse(whStep(b[0]).from || 0));
+  const bills = [...groupBy(sel, 'place_id').values()].sort((a, b) => pri(a[0]) - pri(b[0]) || (mode === 'recv' ? (Date.parse(firstSched(a) || '2999-01-01') - Date.parse(firstSched(b) || '2999-01-01')) : 0) || lateBy(b[0]) - lateBy(a[0]) || Date.parse(whStep(a[0]).from || 0) - Date.parse(whStep(b[0]).from || 0));
   el.innerHTML = bills.map((ls) => {
     const l0 = ls[0], st = whStep(l0);
     const from = l0.delivery === 'direct' ? '<span class="chip">Distributor direct</span>'
@@ -274,8 +280,8 @@ async function billList(el, sel, mode, lines, reload) {
     const wb = WB.find((b) => String(b.ops_order_id) === String(l0.place_id));
     if (mode === 'bill') foot = `<div class="muted small">Received ${hm(l0.o_wh_received_at)} by ${esc(l0.o_wh_received_by || '')}${wb ? ` · ${wb.med_count || '?'} medicine(s)${wb.amount ? ` · ₹${fmtNum(Math.round(wb.amount))}` : ''}` : ''} ${l0.o_wh_bill_path ? `· <a href="#" data-ph="${esc(l0.o_wh_bill_path)}">see bill photo</a>` : ''}</div>${taskBtns(wb, 'upload')}`;
     if (mode === 'put') foot = `<div class="muted small">Bill uploaded ${hm(l0.o_bill_entered_at)}</div>${taskBtns(wb, 'putaway')}`;
-    return `<div class="ocard"><div class="ohead"><div><b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')}${l0.invoice_no ? ` · Inv ${esc(l0.invoice_no)}` : ''} · ${esc(areaName(l0.warehouse_id))}</span></div>${wChip(l0)}</div>
-      <div class="muted small" style="padding:0 12px">${from}</div>
+    return `<div class="ocard karr"><div class="ohead"><div><span class="chip kind arr">🟣 Arrangement</span> <b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')}${l0.invoice_no ? ` · Inv ${esc(l0.invoice_no)}` : ''} · ${esc(areaName(l0.warehouse_id))}</span></div>${wChip(l0)}</div>
+      <div class="muted small" style="padding:0 12px">${from}${schedTxt(ls)}${mode !== 'recv' ? ' · <b class="arr-text">customer order — keep separate</b>' : ''}</div>
       ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)} ${esc(l.customer || '')}</span>${got(l)}`)).join('')}
       <div class="ofoot">${foot}</div></div>`;
   }).join('');
@@ -536,15 +542,40 @@ export async function drawPilot(el) {
   }, 30000);
 }
 
-const STORE_TABS = [['recv', 'Receive bill'], ['bill', 'Bill upload'], ['put', 'Put away'], ['call', 'Call customer'], ['stock', 'Stock bills'], ['wait', 'Waiting'], ['done', 'Done today']];
-let storeTab = 'recv', storeArea = '';
+const STORE_TABS = [['recv', 'Receive bill'], ['bill', 'Bill upload'], ['put', 'Put away'], ['call', 'Call customer'], ['wait', 'Waiting'], ['done', 'Done today']];
+let storeTab = 'recv', storeArea = '', recvKind = 'arr', recvDate = 'today';
+const istD = (ts) => (ts ? new Date(Date.parse(ts) + 330 * 60000).toISOString().slice(0, 10) : '');
+const dayAdd = (n) => istD(new Date(Date.now() + n * 864e5).toISOString());
+const dmy = (d) => { const [y, m, dd] = d.split('-'); return `${Number(dd)} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]}`; };
+// earliest customer schedule on one distributor bill
+const firstSched = (ls) => ls.map((l) => l.scheduled_at).filter(Boolean).sort()[0] || null;
+function schedTxt(ls) {
+  const f = firstSched(ls); if (!f) return ' · <span class="muted">unscheduled</span>';
+  const late = istD(f) < dayAdd(0);
+  const t = new Date(f).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+  return ` · ${late ? '<b class="bad-text">🔴 late — ' : ''}scheduled ${dmy(istD(f))}, ${t}${late ? '</b>' : ''}`;
+}
+// which arrangement bills to show for the chosen schedule date (late ones from earlier days always shown with Today)
+function byDate(lines) {
+  if (recvDate === 'all') return lines;
+  const groups = new Map(); lines.forEach((l) => { const k = String(l.place_id); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(l); });
+  const keep = new Set();
+  for (const [k, ls] of groups) {
+    const days = ls.map((l) => istD(l.scheduled_at));
+    const ok = recvDate === 'none' ? days.some((d) => !d) : recvDate === 'today' ? days.some((d) => d && d <= dayAdd(0)) : recvDate === 'tomorrow' ? days.includes(dayAdd(1)) : days.includes(recvDate);
+    if (ok) keep.add(k);
+  }
+  return lines.filter((l) => keep.has(String(l.place_id)));
+}
 export async function drawStore(el) {
   const office = isOffice();
   if (role() === 'store' && !isOffice() && !ops.me.area) { el.innerHTML = '<div class="card note warn">Admin has not set your area yet. Ask Admin to choose your area in the Users screen.</div>'; return; }
   const lines = await loadBoard(office ? storeArea : null, 0);
-  let stockN = '';
-  try { const sd = await call('stock_store', { p_wh: office && storeArea ? Number(storeArea) : null }); stockN = sd.bills.filter((b) => !b.put_away_at).length + sd.expected.length; } catch { /* shown in tab */ }
-  const n = (k) => { if (k === 'stock') return stockN; const ls = lines.filter((l) => storeIn(l, k)); return ['recv', 'bill', 'put'].includes(k) ? new Set(ls.map((l) => l.place_id)).size : new Set(ls.map((l) => `${l.warehouse_id}|${l.order_no}`)).size; };
+  let sd = null;
+  try { sd = await call('stock_store', { p_wh: office && storeArea ? Number(storeArea) : null }); } catch { /* shown in tab */ }
+  const regN = (k) => (sd ? (k === 'recv' ? sd.expected.length : sd.bills.filter((b) => (k === 'bill' ? !b.upload_end : b.upload_end && !b.put_away_at)).length) : 0);
+  const n = (k) => { const ls = lines.filter((l) => storeIn(l, k)); const a = ['recv', 'bill', 'put'].includes(k) ? new Set(ls.map((l) => l.place_id)).size : new Set(ls.map((l) => `${l.warehouse_id}|${l.order_no}`)).size;
+    return a + (['recv', 'bill', 'put'].includes(k) ? regN(k) : 0); };
   el.innerHTML = `<div class="ohdr"><h2>${office ? 'Store' : esc(areaName(ops.me.area))}</h2>
       ${office ? `<select id="sa"><option value="">All areas</option>${ops.warehouses.map((w) => opt(w.id, w.name, storeArea)).join('')}</select>` : ''}
       <button class="btn ghost small" id="rf">Refresh</button></div>
@@ -553,6 +584,27 @@ export async function drawStore(el) {
   $('#rf', el).onclick = () => drawStore(el);
   if ($('#sa', el)) $('#sa', el).onchange = (e) => { storeArea = e.target.value; drawStore(el); };
   $$('.tabs2 button', el).forEach((b) => (b.onclick = () => { storeTab = b.dataset.t; drawStore(el); }));
-  if (storeTab === 'stock') { try { await stockList($('#sl', el), office ? storeArea : ops.me.area, () => drawStore(el)); } catch (e) { $('#sl', el).innerHTML = `<p class="note error">${esc(e.message)}</p>`; } return; }
+  const sl = $('#sl', el), area = office ? storeArea : ops.me.area, again = () => drawStore(el);
+  const regular = async (box, part) => { try { await stockList(box, area, again, part, lines.filter((l) => storeIn(l, 'recv'))); } catch (e) { box.innerHTML = `<p class="note error">${esc(e.message)}</p>`; } };
+  if (storeTab === 'recv') {
+    const arrAll = lines.filter((l) => storeIn(l, 'recv')), arrN = new Set(arrAll.map((l) => l.place_id)).size;
+    const dates = [...new Set(arrAll.map((l) => istD(l.scheduled_at)).filter((d) => d && d > dayAdd(1)))].sort();
+    sl.innerHTML = `<div class="kindbtns"><button class="kb arr ${recvKind === 'arr' ? 'on' : ''}" data-k="arr">🟣 Arrangement Order <b>${arrN}</b></button><button class="kb reg ${recvKind === 'reg' ? 'on' : ''}" data-k="reg">🔵 Regular Order <b>${regN('recv')}</b></button></div>
+      ${recvKind === 'arr' ? `<label class="field inline"><span>Schedule date</span><select id="rd">${opt('today', 'Today (and late)', recvDate)}${opt('tomorrow', `Tomorrow · ${dmy(dayAdd(1))}`, recvDate)}${dates.map((d) => opt(d, dmy(d), recvDate)).join('')}${opt('none', 'Unscheduled', recvDate)}${opt('all', 'All dates', recvDate)}</select></label>` : ''}
+      <div id="rl"></div>`;
+    $$('.kb', sl).forEach((b) => (b.onclick = () => { recvKind = b.dataset.k; drawStore(el); }));
+    if ($('#rd', sl)) $('#rd', sl).onchange = (e) => { recvDate = e.target.value; drawStore(el); };
+    const rl = $('#rl', sl);
+    if (recvKind === 'reg') return regular(rl, 'recv');
+    const shown = byDate(arrAll);
+    if (!shown.length) { rl.innerHTML = `<p class="empty">No arrangement bill to receive${recvDate === 'all' ? '' : ' for this schedule date'}.${arrN && recvDate !== 'all' ? ' <a href="#" id="rda">Show all dates</a>' : ''}</p>`; const a = $('#rda', rl); if (a) a.onclick = (e) => { e.preventDefault(); recvDate = 'all'; drawStore(el); }; return; }
+    return billList(rl, shown, 'recv', lines, again);
+  }
+  if (storeTab === 'bill' || storeTab === 'put') {
+    sl.innerHTML = `<h3 class="sub arr-text">🟣 Arrangement — customer orders</h3><div id="sa1"></div><h3 class="sub reg-text">🔵 Regular orders</h3><div id="sa2"></div>`;
+    const a1 = $('#sa1', sl), arrSel = lines.filter((l) => storeIn(l, storeTab));
+    if (arrSel.length) await billList(a1, arrSel, storeTab, lines, again); else a1.innerHTML = `<p class="empty">${EMPTY[storeTab]}</p>`;
+    return regular($('#sa2', sl), storeTab);
+  }
   storeList($('#sl', el), lines, storeTab, () => drawStore(el));
 }
