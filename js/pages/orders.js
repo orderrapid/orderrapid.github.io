@@ -1,6 +1,7 @@
 import { historyLink } from './history.js';
 import { drawSheetSummary } from './sheetsum.js';
 import { drawBounce } from './bounce.js';
+import { drawLessQty } from './lessqty.js';
 import { sb, check, state, rememberWarehouse, warehouseName, isRole } from '../db.js';
 import { esc, $, $$, fmtDate, fmtDateTime, fmtNum, toast, confirmBox, promptBox, warehouseOptions, downloadExcel, todayISO, readExcel } from '../ui.js';
 import { orderQty, daysOnShelf, GROUP_ORDER } from '../analysis.js';
@@ -24,6 +25,7 @@ const TABS = [
   ['history', 'Orders placed'],
   ['sheetsum', 'Sheet summary'],
   ['bounce', 'Medicine bounce'],
+  ['lessqty', 'Less than needed'],
 ];
 
 export default {
@@ -217,7 +219,7 @@ export default {
     const flagNote = (r) => (r.blocked
       ? `<div class="bounce-note">Blocked by Admin${r.blocked.reason ? `: ${esc(r.blocked.reason)}` : ''} — can't be ordered here</div>` : '')
       + (r.bns ? `<div><span class="pill failed" title="See Purchases → Buying, not selling">${esc(bnsLabel(r.bns, flags.days))}</span></div>` : '')
-      + (r.admin ? `<div class="admin-note">${r.admin.sheet_no ? `<span class="chip small sheetno${Date.parse(r.admin.at) < Date.now() - 864e5 ? ' old' : ''}" title="Admin sheet number">${esc(r.admin.sheet_no)}</span> ` : ''}${r.adminOnly || !r.appSuggested ? '<b>Added by Admin</b>' : `<b>Admin: ${fmtNum(r.admin.qty)}</b> (app: ${fmtNum(r.appSuggested)})`}${r.admin.sheet?.s15 != null ? ` · 15 days sale ${fmtNum(r.admin.sheet.s15)}` : ''}${r.admin.note ? ` — ${esc(r.admin.note)}` : ''}${isRole('admin') ? ' <button type="button" class="linkbtn inline arm">remove</button>' : ''}</div>` : '')
+      + (r.admin ? `<div class="admin-note">${r.admin.sheet_no ? `<span class="chip small sheetno${Date.parse(r.admin.at) < Date.now() - 864e5 ? ' old' : ''}" title="Admin sheet number">${esc(r.admin.sheet_no)}</span> ` : ''}${r.admin.is_pending ? `<span class="chip small pend">Pending ${fmtNum(r.admin.qty)}</span>` : r.adminOnly || !r.appSuggested ? '<b>Added by Admin</b>' : `<b>Admin: ${fmtNum(r.admin.qty)}</b> (app: ${fmtNum(r.appSuggested)})`}${r.admin.sheet?.s15 != null ? ` · 15 days sale ${fmtNum(r.admin.sheet.s15)}` : ''}${r.admin.note ? ` — ${esc(r.admin.note)}` : ''}${isRole('admin') ? ' <button type="button" class="linkbtn inline arm">remove</button>' : ''}</div>` : '')
       + (r.dupWith ? `<div class="short-note">Possible duplicate code: ${esc(r.dupWith.slice(0, 3).join(', '))}</div>` : '')
       + (r.short?.status === 'found'
         ? `<div class="found-note"><b>Available — order now.</b> Found by ${esc(r.short.found_by || '')}</div>`
@@ -235,6 +237,7 @@ export default {
       if (tab === 'history') return drawHistory(view);
       if (tab === 'sheetsum') return drawSheetSummary(view);
       if (tab === 'bounce') return drawBounce(view);
+      if (tab === 'lessqty') return drawLessQty(view);
       if (tab === 'short') return drawShort(view);
       if (tab === 'late') return drawLate(view);
       if (tab === 'order') return drawOrder(view);
@@ -287,6 +290,7 @@ export default {
 
     // ---------------- Order Sheet ----------------
     // Order Sheet: a medicine is ordered only when a qty is typed for it
+    const lessWhy = new Map();   // item_id → need_less | dist_short
     function finalQty(r) { return qtyEdits.has(r.item_id) ? qtyEdits.get(r.item_id) : 0; }
     const qtyNote = (r, q) => {
       const sg = Number(r.suggested) || 0;
@@ -568,11 +572,24 @@ export default {
           if (!c.length) return toast('Type the order qty for the medicines first', 'error');
           const groups = byDistributor();
           if (groups.has('')) return toast(`Choose a distributor for ${groups.get('').length} medicine(s) — choose "Calling now" or the distributor on the line`, 'error');
-          // any qty different from the suggestion: check once before saving
+          // any qty different from the suggestion: check once before saving. Less than needed: say why (need less / distributor had less → rest stays pending)
           const diff = c.filter((r) => Number(finalQty(r)) !== Number(r.suggested || 0));
-          if (diff.length && !(await confirmBox({ title: 'Check these quantities', ok: 'Yes, these are right', cancel: 'Go back and fix',
-            html: `<p>${diff.length} medicine(s) are different from the suggested qty:</p><div class="scroll" style="max-height:50vh"><table class="tbl compact"><tr><th>Medicine</th><th class="num">Suggested</th><th class="num">You typed</th><th></th></tr>
-              ${diff.map((r) => { const [qc, qn] = qtyNote(r, finalQty(r)); return `<tr class="${qc}"><td>${esc(r.name)} <span class="muted small">${esc(r.pack_size)}</span></td><td class="num">${r.suggested ? fmtNum(r.suggested) : '—'}</td><td class="num"><b>${fmtNum(finalQty(r))}</b></td><td class="small">${esc(qn)}</td></tr>`; }).join('')}</table></div>` }))) return;
+          const lessOf = (r) => Number(r.suggested || 0) > 0 && Number(finalQty(r)) < Number(r.suggested);
+          if (diff.length) {
+            const onWhy = (e) => { if (e.target.matches?.('input.why')) lessWhy.set(Number(e.target.dataset.id), e.target.value); };
+            document.addEventListener('change', onWhy);
+            const okQ = await confirmBox({ title: 'Check these quantities', ok: 'Yes, these are right', cancel: 'Go back and fix', wide: true,
+              html: `<p>${diff.length} medicine(s) are different from the suggested qty:</p><div class="scroll" style="max-height:55vh"><table class="tbl compact"><tr><th>Medicine</th><th class="num">Needed</th><th class="num">You typed</th><th></th></tr>
+              ${diff.map((r) => { const q = finalQty(r), [qc, qn] = qtyNote(r, q), w = lessWhy.get(r.item_id) || '', dn0 = esc(distName(distOf(r)));
+                return `<tr class="${qc}"><td>${esc(r.name)} <span class="muted small">${esc(r.pack_size)}</span></td><td class="num">${r.suggested ? fmtNum(r.suggested) : '—'}</td><td class="num"><b>${fmtNum(q)}</b></td><td class="small">${esc(qn)}
+                ${lessOf(r) ? `<div class="whybox"><label class="check"><input type="radio" class="why" name="why${r.item_id}" data-id="${r.item_id}" value="need_less" ${w === 'need_less' ? 'checked' : ''}> We need only ${fmtNum(q)}</label>
+                  <label class="check"><input type="radio" class="why" name="why${r.item_id}" data-id="${r.item_id}" value="dist_short" ${w === 'dist_short' ? 'checked' : ''}> ${dn0} has only ${fmtNum(q)} — keep <b>${fmtNum(r.suggested - q)}</b> pending</label></div>` : ''}</td></tr>`; }).join('')}</table></div>
+              ${diff.some(lessOf) ? '<p class="muted small">Pending qty stays on the Order Sheet so it can be ordered from another distributor.</p>' : ''}` });
+            document.removeEventListener('change', onWhy);
+            if (!okQ) return;
+            const noWhy = diff.filter((r) => lessOf(r) && !lessWhy.get(r.item_id));
+            if (noWhy.length) return toast(`Less than needed: choose "We need only…" or "distributor has only…" for ${noWhy.slice(0, 3).map((r) => r.name).join(', ')}${noWhy.length > 3 ? '…' : ''}`, 'error');
+          }
           const again = c.filter((r) => r.orderedToday);
           // expected delivery (Same day / Next day, compulsory) and who brings it, per distributor
           let pilots = [];
@@ -629,7 +646,8 @@ export default {
           try {
             const send = (lines, force) => sb.rpc('place_orders', {
               p_warehouse_id: Number(whSel.value), p_note: $('#note', view).value,
-              p_lines: lines.map((r) => ({ item_id: r.item_id, qty: finalQty(r), suggested: r.suggested || null, distributor_id: Number(distOf(r)), sugg_dist: r.admin?.distributor_id || null })),
+              p_lines: lines.map((r) => ({ item_id: r.item_id, qty: finalQty(r), suggested: r.suggested || null, distributor_id: Number(distOf(r)), sugg_dist: r.admin?.distributor_id || null,
+                reason: Number(r.suggested || 0) > Number(finalQty(r)) ? (lessWhy.get(r.item_id) || null) : null })),
               p_methods: Object.fromEntries([...groups.keys()].map((d) => { const x = deliv.get(String(d));
                 return [String(d), { m: methodChoice.get(String(d)).m, note: methodChoice.get(String(d)).note || '', eta: x.eta, delivery: x.delivery, pilot: x.pilot || null, morning: x.delivery === 'pilot' && x.morning }]; })),
               ...(sheetSince ? { p_since: sheetSince, p_force: force } : {}),
