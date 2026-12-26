@@ -97,7 +97,7 @@ function paint(view) {
     <div class="filters" id="ssf">
       <label class="small">Sheets of <select data-f="day">${data.days.map((d) => opt(d, fmtDate(d), F.day)).join('')}</select></label>
       <label class="small">Sheet <select data-f="upload"><option value="">All sheets that day (${ups.length})</option>
-        ${ups.map((u) => opt(u.id, `${warehouseName(u.warehouse_id)} · ${hm(u.at)} · ${u.file || ''} (${fmtNum(u.rows)})`, F.upload)).join('')}</select></label>
+        ${ups.map((u) => opt(u.id, `${u.sheet_no ? `${u.sheet_no} · ` : ''}${warehouseName(u.warehouse_id)} · ${hm(u.at)} · ${u.file || ''} (${fmtNum(u.rows)})`, F.upload)).join('')}</select></label>
       <label class="small">Warehouse <select data-f="wh"><option value="">All</option>${whs.map((w) => opt(w, warehouseName(w), F.wh)).join('')}</select></label>
       <label class="small">Status <select data-f="st"><option value="">All</option>${ST.map(([v, l]) => opt(v, l, F.st)).join('')}</select></label>
       <label class="small">Admin's distributor <select data-f="ad"><option value="">All</option>${adists.sort(byName).map((x) => opt(x, dn(x), F.ad)).join('')}
@@ -183,6 +183,6 @@ function paint(view) {
       'Other distributor': r.otherdist ? 'Yes' : '', 'Qty changed': r.qtychg ? 'Yes' : '',
       'Ordered qty': r.done ? r.oq : '', 'Ordered to': r.done ? dn(r.o_dist) : '', 'Placed by': r.done_by || '',
       'Placed at': r.done ? fmtDateTime(r.done_at) : '', 'PO No.': r.order_no || '', 'How placed': r.method ? METHOD[r.method] || r.method : '',
-      Arrived: r.done ? r.arr : '', 'Sheet uploaded': fmtDateTime(ups.find((u) => u.id === r.upload_id)?.at || '') })) });
+      Arrived: r.done ? r.arr : '', 'Sheet uploaded': fmtDateTime(ups.find((u) => u.id === r.upload_id)?.at || ''), 'Sheet no': ups.find((u) => u.id === r.upload_id)?.sheet_no || '' })) });
   };
 }

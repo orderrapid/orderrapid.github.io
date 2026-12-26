@@ -57,7 +57,7 @@ export default {
     let flags = { mode: 'warn', days: 30, flags: new Map(), blocks: new Map() };
     let shortList = [], adminLines = [], dupOf = {}, notArrived = null;
     // Order Sheet tags: Urgent / Regular / Rare / Check Duplicate, and where the line came from
-    let tagFilter = '', srcFilter = '', distFilter = '';   // distFilter: '' all, 'none' no distributor yet, or a distributor id
+    let tagFilter = '', srcFilter = '', distFilter = '', sheetFilter = '';   // sheetFilter: '' all, 'app' app suggestions only, or an Admin sheet upload id   // distFilter: '' all, 'none' no distributor yet, or a distributor id
     const TAG_LABEL = { urgent: 'Urgent', regular: 'Regular', rare: 'Rare', dup: 'Check Duplicate' };
     const TAG_ORDER = { urgent: 0, regular: 1, rare: 2, dup: 3 };
     const grpFilter = new Set();   // Order Sheet group filter (empty = all)
@@ -217,7 +217,7 @@ export default {
     const flagNote = (r) => (r.blocked
       ? `<div class="bounce-note">Blocked by Admin${r.blocked.reason ? `: ${esc(r.blocked.reason)}` : ''} — can't be ordered here</div>` : '')
       + (r.bns ? `<div><span class="pill failed" title="See Purchases → Buying, not selling">${esc(bnsLabel(r.bns, flags.days))}</span></div>` : '')
-      + (r.admin ? `<div class="admin-note">${r.adminOnly || !r.appSuggested ? '<b>Added by Admin</b>' : `<b>Admin: ${fmtNum(r.admin.qty)}</b> (app: ${fmtNum(r.appSuggested)})`}${r.admin.sheet?.s15 != null ? ` · 15 days sale ${fmtNum(r.admin.sheet.s15)}` : ''}${r.admin.note ? ` — ${esc(r.admin.note)}` : ''}${isRole('admin') ? ' <button type="button" class="linkbtn inline arm">remove</button>' : ''}</div>` : '')
+      + (r.admin ? `<div class="admin-note">${r.admin.sheet_no ? `<span class="chip small sheetno${Date.parse(r.admin.at) < Date.now() - 864e5 ? ' old' : ''}" title="Admin sheet number">${esc(r.admin.sheet_no)}</span> ` : ''}${r.adminOnly || !r.appSuggested ? '<b>Added by Admin</b>' : `<b>Admin: ${fmtNum(r.admin.qty)}</b> (app: ${fmtNum(r.appSuggested)})`}${r.admin.sheet?.s15 != null ? ` · 15 days sale ${fmtNum(r.admin.sheet.s15)}` : ''}${r.admin.note ? ` — ${esc(r.admin.note)}` : ''}${isRole('admin') ? ' <button type="button" class="linkbtn inline arm">remove</button>' : ''}</div>` : '')
       + (r.dupWith ? `<div class="short-note">Possible duplicate code: ${esc(r.dupWith.slice(0, 3).join(', '))}</div>` : '')
       + (r.short?.status === 'found'
         ? `<div class="found-note"><b>Available — order now.</b> Found by ${esc(r.short.found_by || '')}</div>`
@@ -302,7 +302,12 @@ export default {
       const all1 = all0.filter(attrOk);
       const tagCounts = {}, srcCounts = { app: 0, admin: 0 };
       all1.forEach((r) => { tagCounts[r.tag] = (tagCounts[r.tag] || 0) + 1; srcCounts[r.admin ? 'admin' : 'app']++; });
-      const all = all1.filter((r) => (!tagFilter || r.tag === tagFilter) && (!srcFilter || (srcFilter === 'admin') === !!r.admin));
+      // Admin sheets with open lines (newest first) for the Sheet filter
+      const sheets = [...new Map(all1.filter((r) => r.admin?.upload_id).map((r) => [r.admin.upload_id, { id: r.admin.upload_id, no: r.admin.sheet_no, at: r.admin.at }])).values()]
+        .map((x) => ({ ...x, n: all1.filter((r) => r.admin?.upload_id === x.id).length })).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+      if (sheetFilter && sheetFilter !== 'app' && !sheets.some((x) => String(x.id) === sheetFilter)) sheetFilter = '';
+      const all = all1.filter((r) => (!tagFilter || r.tag === tagFilter) && (!srcFilter || (srcFilter === 'admin') === !!r.admin)
+        && (!sheetFilter || (sheetFilter === 'app' ? !r.admin : String(r.admin?.upload_id) === sheetFilter)));
       // default distributor = Admin's suggestion, else the one last used, but never the one that just bounced it
       const distOf = (r) => distChoice.has(r.item_id) ? distChoice.get(r.item_id)
         : r.admin?.distributor_id ? r.admin.distributor_id
@@ -338,6 +343,9 @@ export default {
         <div class="filters" id="attrs">
           ${Object.keys(attr).map((k) => `<select data-k="${k}" class="${attr[k] ? 'set' : ''}"><option value="">All ${ATTR_LABEL[k].toLowerCase()}s</option>
             ${optsFor(k).map((v) => `<option ${attr[k] === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`).join('')}
+          ${sheets.length ? `<select id="sheetF" class="${sheetFilter ? 'set' : ''}" title="Order from one Admin sheet">
+            <option value="">All sheets</option><option value="app" ${sheetFilter === 'app' ? 'selected' : ''}>App suggestions only</option>
+            ${sheets.map((x) => `<option value="${x.id}" ${sheetFilter === String(x.id) ? 'selected' : ''}>${esc(x.no || 'Sheet')} · ${fmtDateTime(x.at)} · ${fmtNum(x.n)} left</option>`).join('')}</select>` : ''}
           <select id="distF" class="${distFilter ? 'set' : ''}" title="Show only the medicines set to this distributor (Admin's suggestion or the one chosen on the line)">
             <option value="">All distributors (${fmtNum(inGrp.length)})</option>
             ${[...distCounts.entries()].filter(([d]) => d !== 'none').sort((a, b) => b[1] - a[1] || dn(a[0]).localeCompare(dn(b[0])))
@@ -466,6 +474,7 @@ export default {
       $$('#attrs select', view).forEach((sel) => (sel.onchange = () => { attr[sel.dataset.k] = sel.value; drawOrder(view); }));
       if ($('#clrA', view)) $('#clrA', view).onclick = () => { Object.keys(attr).forEach((k) => (attr[k] = '')); distFilter = ''; drawOrder(view); };
       $('#distF', view).onchange = (e) => { distFilter = e.target.value; drawOrder(view); };
+      if ($('#sheetF', view)) $('#sheetF', view).onchange = (e) => { sheetFilter = e.target.value; drawOrder(view); };
       $$('#tagf .chip[data-tag]', view).forEach((b) => (b.onclick = () => { tagFilter = b.dataset.tag; drawOrder(view); }));
       $$('#tagf .chip[data-src]', view).forEach((b) => (b.onclick = () => { srcFilter = srcFilter === b.dataset.src ? '' : b.dataset.src; drawOrder(view); }));
       if ($('#aoUp', view)) $('#aoUp', view).onclick = () => uploadAdminSheet();
@@ -542,7 +551,7 @@ export default {
 
       const distName = (id) => dists.find((d) => String(d.id) === String(id))?.name || 'No distributor';
       const sheetFor = (when, dname, lines, no = '') => [[`${no ? `PO No. ${no}` : 'Order'} — ${warehouseName(whSel.value)} — ${when} — ${dname}`], [],
-        ['Medicine Name', 'Pack Size', 'Qty (strips)'], ...lines.map((r) => [r.name, r.pack_size, finalQty(r)])];
+        ['Medicine Name', 'Pack Size', 'Qty (strips)', 'Sheet no'], ...lines.map((r) => [r.name, r.pack_size, finalQty(r), r.admin?.sheet_no || ''])];
 
       // Download without placing: one sheet per distributor
       $('#dl', view).onclick = () => {
@@ -743,14 +752,23 @@ export default {
           <p class="small">Other columns found: <b>${parsed.found.length ? parsed.found.map((f) => ({ tag: 'Tag', dist: 'Distributor Suggested', note: 'Note', closing: 'Closing Stock', min: 'Min', max: 'Max', s7: '7 Days Sale', s15: '15 Days Sale', s30: '30 Days Sale' })[f]).join(', ') : 'none'}</b>
             · Tags: ${Object.entries(tags).map(([k, n]) => `${esc(k)} ${n}`).join(', ')}</p>
           ${parsed.skipped ? `<p class="small muted">${fmtNum(parsed.skipped)} line(s) with Qty to Order 0 or blank skipped.</p>` : ''}
+          <div id="aoOld"></div>
           <div class="row"><button class="btn primary" id="aoGo" ${parsed.rows.length ? '' : 'disabled'}>Add to ${esc(warehouseName(whSel.value))} Order Sheet</button></div>`;
+        sb.rpc('admin_open_sheets', { p_warehouse_id: Number(whSel.value) }).then(({ data }) => {
+          const old = (data || []).filter((x) => x.open > 0), box = $('#aoOld', wrap);
+          if (!old.length || !box) return;
+          box.innerHTML = `<div class="note warn"><b>${old.map((x) => `${esc(x.sheet_no)} (${fmtNum(x.open)} open)`).join(', ')}</b> still ${old.length === 1 ? 'has' : 'have'} medicines not ordered yet.
+            <label class="check"><input type="radio" name="aoRep" value="1" checked> Replace them with this sheet (recommended)</label>
+            <label class="check"><input type="radio" name="aoRep" value="0"> Keep them — the team can still order from the older sheet</label></div>`;
+        }, () => {});
         $('#aoGo', wrap).onclick = async () => {
           $('#aoGo', wrap).disabled = true;
           try {
-            const r = await sb.rpc('import_admin_order', { p_warehouse_id: Number(whSel.value), p_file: file.name, p_rows: parsed.rows }).then(check);
+            const rep = $('input[name=aoRep]:checked', wrap)?.value !== '0';
+            const r = await sb.rpc('import_admin_order', { p_warehouse_id: Number(whSel.value), p_file: file.name, p_rows: parsed.rows, p_replace: rep }).then(check);
             wrap.remove();
-            toast(`${r.lines} medicine(s) added to the Order Sheet${r.replaced ? ` (${r.replaced} replaced an earlier Admin line)` : ''}${r.new_items ? ` · ${r.new_items} new to the item master` : ''}`);
-            srcFilter = ''; tagFilter = ''; distFilter = '';
+            toast(`Sheet ${r.sheet_no}: ${r.lines} medicine(s) added${r.replaced || r.old_removed ? ` · ${(r.replaced || 0) + (r.old_removed || 0)} older open line(s) replaced` : ''}${r.new_items ? ` · ${r.new_items} new to the item master` : ''}`);
+            srcFilter = ''; tagFilter = ''; distFilter = ''; sheetFilter = String(r.upload_id);
             load();
           } catch (err) { toast(err.message, 'error'); $('#aoGo', wrap).disabled = false; }
         };
