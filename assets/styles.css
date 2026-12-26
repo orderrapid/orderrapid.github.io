@@ -286,3 +286,5 @@ select.breason.empty, select.btype.empty { border-color: var(--warn); background
 .qnote{color:#666;white-space:nowrap}.qwarn .qnote{color:#c2410c;font-weight:600}
 .setall.calling{background:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;padding:4px 8px;display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
 .setall.calling select.empty{border-color:#f59e0b}
+.chip.sheetno{background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe;font-weight:600}.chip.sheetno.old{background:#fff7ed;color:#9a3412;border-color:#fed7aa}
+#sheetF.set{border-color:#6366f1}
