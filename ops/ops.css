@@ -179,3 +179,8 @@ html,body{overflow-x:hidden}
 .ocard.kreg{border-left:4px solid #2563eb}
 .arr-text{color:#6d28d9}
 .reg-text{color:#1d4ed8}
+
+/* update 52: pickup given back banner */
+.gbalert{margin:8px 12px;padding:10px 12px;border-radius:10px;background:#fee2e2;border:1px solid #f87171;color:#7f1d1d}
+.gbalert .gbrow{font-size:13px;margin-top:4px}
+.gbalert .btn{margin-top:8px}

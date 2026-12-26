@@ -2,10 +2,10 @@
 // Same login as the purchase app (same site, same Supabase project).
 import { sb, configured, state } from '../js/db.js';
 import { esc, $, $$, toast } from '../js/ui.js';
-import { ops, bootstrap, role, jobs, hasJob, isOffice, isBoss, areaName, cleanOldFiles } from './lib.js';
+import { ops, bootstrap, role, jobs, hasJob, isOffice, isBoss, areaName, cleanOldFiles, hm, dur, minsSince } from './lib.js';
 import { drawBoard, drawShortScreen } from './board.js';
 import { drawPlace } from './place.js';
-import { drawPilot, drawStore } from './field.js';
+import { drawPilot, drawStore, loadBoard } from './field.js';
 import { drawUpload, drawPerf, drawProofs, drawSettings } from './admin.js';
 import { drawTracker } from './tracker.js';
 import { drawActivity } from './activity.js';
@@ -96,6 +96,7 @@ function shell() {
       </div>
     </header>
     <div id="workbar" class="workbar"></div>
+    <div id="alerts"></div>
     <main id="page" class="opage"></main>
     <nav class="obottom">${(s.length <= 5 ? s : s.slice(0, 4)).map(([k, l, ic]) => `<a href="#/${k}" data-k="${k}"><i>${ic}</i>${l}</a>`).join('')}
       ${s.length > 5 ? '<a href="#" id="more" data-k="more"><i>☰</i>More</a>' : ''}</nav>`;
@@ -125,7 +126,29 @@ async function route() {
   current = el;
   try { await scr[4](el); }
   catch (e) { if (current === el) el.innerHTML = `<div class="card note error">${esc(e.message)}</div>`; }
+  checkAlerts();
 }
+
+// office: a delivery boy gave back a pickup → red banner on every screen until someone reassigns it
+let alertBusy = false;
+async function checkAlerts() {
+  const box = $('#alerts'); if (!box || !isOffice() || alertBusy) return;
+  alertBusy = true;
+  try {
+    const ls = await loadBoard(null, 0);
+    const back = new Map();
+    ls.filter((l) => l.status === 'open' && l.stage === 5 && l.pickup_id && !l.pilot_id && !l.porter)
+      .forEach((l) => { if (!back.has(l.pickup_id)) back.set(l.pickup_id, []); back.get(l.pickup_id).push(l); });
+    const onPk = (location.hash.replace(/^#\/?/, '').split('?')[0]) === 'pickups';
+    box.innerHTML = back.size ? `<div class="gbalert"><b>⚠ ${back.size} pickup${back.size > 1 ? 's' : ''} given back — reassign</b>
+      ${[...back.values()].slice(0, 5).map((g) => { const l = g[0];
+        return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(l.dist_name || '')} · ${esc(areaName(l.warehouse_id))} · ${g.length} med${g.length > 1 ? 's' : ''} — given back by <b>${esc(l.given_back_by || '')}</b>${l.given_back_at ? ` ${hm(l.given_back_at)} (${dur(minsSince(l.given_back_at))} ago)` : ''}${l.give_back_reason ? ` · ${esc(l.give_back_reason)}` : ''}</div>`; }).join('')}
+      ${back.size > 5 ? `<div class="gbrow">+ ${back.size - 5} more</div>` : ''}
+      ${onPk ? '' : '<a class="btn small" href="#/pickups">Reassign now</a>'}</div>` : '';
+  } catch { /* keep the last banner */ }
+  alertBusy = false;
+}
+setInterval(() => { if (document.visibilityState === 'visible') checkAlerts(); }, 60000);
 export const refresh = () => route();
 window.addEventListener('work-changed', () => { const k = location.hash.replace(/^#\/?/, '').split('?')[0]; if (['', 'store', 'board', 'pickups'].includes(k)) route(); });
 

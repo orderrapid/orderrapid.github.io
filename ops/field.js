@@ -3,7 +3,7 @@
 import { esc, $, $$, toast, confirmBox, fmtNum } from '../js/ui.js';
 import { sb, check } from '../js/db.js';
 import { notifyOrders } from './notify.js';
-import { ops, role, isOffice, areaName, distName, byOrder, waitInfo, lateBy, minsSince, dur, hm, promise, attention,
+import { ops, waLink, role, isOffice, areaName, distName, byOrder, waitInfo, lateBy, minsSince, dur, hm, promise, attention,
   telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target, whStep, getLoc, CALL_RESULT, isBoss } from './lib.js';
 import { startTask, endTask, pauseForReceive, offerResume, loadMe, workState, lightStart, lightEnd } from './work.js';
 
@@ -380,7 +380,18 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
       if (ev.target === w || x === 'no') return w.remove();
       if (x !== 'yes') return;
       const r = $('#gr', w).value; if (!r) return toast('Choose the reason', 'error');
-      try { await call('ops_give_back', { p_pickup: Number(b.dataset.gb), p_reason: r + ($('#gn', w).value.trim() ? ` — ${$('#gn', w).value.trim()}` : '') }); w.remove(); toast('Given back to the manager'); reload(); }
+      const reason = r + ($('#gn', w).value.trim() ? ` — ${$('#gn', w).value.trim()}` : '');
+      try {
+        await call('ops_give_back', { p_pickup: Number(b.dataset.gb), p_reason: reason }); w.remove(); toast('Given back to the manager');
+        // tell the manager on WhatsApp too (choose the contact in WhatsApp)
+        const g = groups.get(Number(b.dataset.gb)) || [], l0 = g[0] || {};
+        const msg = `⚠ Pickup given back — please reassign\n${l0.arr_no || ''} · ${l0.dist_name || distName(l0.distributor_id) || ''} · ${areaName(l0.warehouse_id)}\n${g.map((l) => `• ${l.item_name} ×${fmtNum(l.qty)}`).join('\n')}\nReason: ${reason}\n— ${ops.me.name}`;
+        const m2 = modal(`<h3>Given back ✔</h3><p class="small">The purchase team can see it now. Tell the manager on WhatsApp too?</p>
+          <a class="btn primary wide" target="_blank" rel="noopener" href="${waLink('', msg)}" data-x="no">📲 Send on WhatsApp</a>
+          <div class="modal-actions"><button class="btn ghost" data-x="no">Not now</button></div>`);
+        m2.onclick = (e2) => { if (e2.target === m2 || e2.target.closest('[data-x]')) setTimeout(() => m2.remove(), 50); };
+        reload();
+      }
       catch (err) { toast(err.message, 'error'); }
     };
   }));
