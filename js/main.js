@@ -120,6 +120,7 @@ function renderShell() {
       <div class="who">
         <a class="btn ghost small" href="ops/">Arrangements</a>
         <a class="btn ghost small" href="ops/#/bills">Stock bills</a>
+        ${['admin', 'manager'].includes(role()) ? '<a class="btn ghost small" href="ops/#/activity">Team time</a>' : ''}
         <span class="badge ${role()}">${esc(state.profile.full_name || state.profile.email)} · ${ROLE_LABEL[role()]}</span>
         <button class="btn ghost small" id="out">Sign out</button>
       </div>
