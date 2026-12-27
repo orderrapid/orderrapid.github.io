@@ -52,7 +52,7 @@ export function toast(msg, kind = 'ok') {
 }
 
 // A simple confirm box that can show HTML (used for "you are uploading to X").
-export function confirmBox({ title, html, ok = 'Continue', cancel = 'Cancel', danger = false, wide = false }) {
+export function confirmBox({ title, html, ok = 'Continue', cancel = 'Cancel', danger = false, wide = false, before = null }) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-wrap';
@@ -70,7 +70,7 @@ export function confirmBox({ title, html, ok = 'Continue', cancel = 'Cancel', da
     wrap.addEventListener('click', (e) => {
       if (e.target === wrap) done(false);
       const a = e.target.closest('[data-a]')?.dataset.a;
-      if (a) done(a === 'yes');
+      if (a) { if (a === 'yes' && before && before(wrap) === false) return; done(a === 'yes'); }
     });
     $('[data-a="yes"]', wrap).focus();
   });
