@@ -159,6 +159,7 @@ export async function drawSettings(el) {
       <button class="btn primary" id="sp">Save numbers</button></div>
     <div class="card"><h3>Other tasks (work bar list)</h3><p class="muted small">One per line. Everyone can pick these from "Other task" in the work bar; "Other (write it)" is always there too.</p>
       <textarea id="ot" rows="6">${esc((s.other_tasks || []).join('\n'))}</textarea><button class="btn primary" id="so">Save list</button></div>
+    <div class="card" id="locs"><h3>Locations — distributors &amp; warehouses</h3><p class="muted small">Loading…</p></div>
     <div class="card"><h3>Team</h3><p class="small">Give people the <b>Pilot</b> or <b>Store team</b> role, and their area, in the purchase app → <a href="../#/users">Users</a>.</p></div>`;
   const save = async (key, value) => {
     try { await call('ops_save_setting', { p_key: key, p_value: value }); ops.settings[key] = value; toast('Saved'); }
@@ -169,4 +170,35 @@ export async function drawSettings(el) {
   $('#sw', el).onclick = () => save('wa_some', $('#w1', el).value).then(() => save('wa_all', $('#w2', el).value));
   $('#so', el).onclick = () => save('other_tasks', [...new Set($('#ot', el).value.split('\n').map((x) => x.trim()).filter((x) => x && x.toLowerCase() !== 'other'))]);
   $('#sp', el).onclick = () => save('store_phone', Object.fromEntries($$('[data-ph]', el).map((i) => [i.dataset.ph, i.value.trim()])));
+  drawLocations($('#locs', el), save);
+}
+
+// "28.6273, 77.3725" or a Google Maps link → [lat, lng]
+export function parseLatLng(t) {
+  const x = String(t || '').trim(); if (!x) return null;
+  const m = x.match(/@(-?\d+\.\d+),\s*(-?\d+\.\d+)/) || x.match(/[?&](?:q|query|ll|destination)=(-?\d+\.\d+)(?:,|%2C)\s*(-?\d+\.\d+)/i)
+    || x.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || x.match(/^(-?\d{1,2}\.\d+)\s*[, ]\s*(-?\d{2,3}\.\d+)$/);
+  return m ? [Number(m[1]), Number(m[2])] : undefined;
+}
+async function drawLocations(box, save) {
+  let d;
+  try { d = await call('ops_locations'); } catch (e) { box.innerHTML = `<h3>Locations</h3><p class="note error">${esc(e.message)}${/ops_locations/.test(e.message) ? ' — run SQL file 42 first.' : ''}</p>`; return; }
+  const st = (x) => (x.ok ? '<span class="chip ok small">✔ set</span>' : x.lat != null ? '<span class="chip warn small">⚠ not checked</span>' : '<span class="chip bad small">not set</span>');
+  const row = (k, x) => `<tr><td>${esc(x.name)}${x.used ? ` <span class="muted small">${x.used} pickup(s)</span>` : ''}</td>
+    <td><input class="ll" data-k="${k}" data-id="${x.id}" placeholder="28.6273, 77.3725 or Google Maps link" value="${x.lat != null ? `${x.lat}, ${x.lng}` : ''}"></td>
+    <td>${st(x)}</td><td class="nowrap"><button class="btn small" data-sv="${k}:${x.id}">${x.ok ? 'Save' : x.lat != null ? '✔ Confirm' : 'Save'}</button>${x.lat != null ? ` <a class="small" target="_blank" rel="noopener" href="https://maps.google.com/?q=${x.lat},${x.lng}">map</a>` : ''}</td></tr>`;
+  const notSet = d.distributors.filter((x) => !x.ok).length + d.warehouses.filter((x) => !x.ok).length;
+  box.innerHTML = `<h3>Locations — distributors &amp; warehouses</h3>
+    <p class="muted small">The delivery boy's "Reached", "Picked up" and "Handed to warehouse" must be within the allowed range of these spots. Type latitude, longitude — or paste a Google Maps link. ⚠ "not checked" = learnt from an earlier tap; check the map and confirm. Distributors without a spot are allowed but marked "spot not set".</p>
+    <div class="row"><label class="field inline"><span>Allowed range (m)</span><input type="number" id="gr" min="50" max="2000" step="10" value="${d.radius}" style="width:90px"></label><button class="btn" id="grs">Save range</button>
+      ${notSet ? `<span class="chip warn">${notSet} not set / not checked</span>` : '<span class="chip ok">All set</span>'}</div>
+    <div class="scroll"><table class="tbl compact"><tr><th>Warehouse</th><th>Latitude, longitude</th><th></th><th></th></tr>${d.warehouses.map((x) => row('wh', x)).join('')}
+      <tr><th>Distributor</th><th></th><th></th><th></th></tr>${d.distributors.map((x) => row('dist', x)).join('') || '<tr><td colspan="4" class="muted">No distributor used for pickups yet</td></tr>'}</table></div>`;
+  $('#grs', box).onclick = async () => { const r = Math.round(Number($('#gr', box).value)); if (!(r >= 50 && r <= 2000)) return toast('Range must be 50 to 2000 m', 'error'); await save('geo_radius', r); };
+  $$('[data-sv]', box).forEach((b) => (b.onclick = async () => {
+    const [k, id] = b.dataset.sv.split(':'), inp = $(`.ll[data-k="${k}"][data-id="${id}"]`, box), v = parseLatLng(inp.value);
+    if (v === undefined) return toast('Could not read that. Type like 28.6273, 77.3725 or paste a Google Maps link', 'error');
+    try { await call('ops_set_location', { p_kind: k, p_id: Number(id), p_lat: v ? v[0] : null, p_lng: v ? v[1] : null }); toast(v ? 'Location saved' : 'Location removed'); drawLocations(box, save); }
+    catch (e) { toast(e.message, 'error'); }
+  }));
 }

@@ -360,16 +360,16 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
         ${l0.o_reached_at ? `<div class="note small">📍 Reached ${hm(l0.o_reached_at)} · waiting ${dur(minsSince(l0.o_reached_at))}</div>` : ''}
         <div class="ofoot row wrap">${office ? `<button class="btn" data-re="${id}">${none ? 'Reassign' : 'Change delivery boy'}</button>`
           : `<button class="btn" data-gb="${id}">Can't pick up — give back</button>`}
-          ${none ? '' : !l0.o_reached_at && !office ? `<button class="btn primary" data-rch="${id}">📍 Reached distributor</button>` : `<button class="btn primary" data-pk="${id}">Picked up</button>`}</div></div>` : ''}
+          ${none ? '' : !l0.o_reached_at && !office ? `<button class="btn primary" data-rch="${id}">📍 Reached distributor</button>` : `${office && !l0.o_reached_at ? `<button class="btn" data-rch="${id}">📍 Mark reached (for him)</button>` : ''}<button class="btn primary" data-pk="${id}">Picked up${office ? ' (for him)' : ''}</button>`}</div></div>` : ''}
     </div>`;
   }).join('');
   $$('[data-tog]', el).forEach((h) => (h.onclick = () => { const id = Number(h.dataset.tog); openPk.has(id) ? openPk.delete(id) : openPk.add(id); pickupList(el, lines, reload, { office }); }));
   $$('[data-rch]', el).forEach((b) => (b.onclick = async () => {
     b.disabled = true; b.textContent = 'Saving…';
-    try { await call('ops_reached', { p_pickup: Number(b.dataset.rch), p_loc: await getLoc() }); toast('Reached — tap "Picked up" when you get the medicines'); reload(); }
-    catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    try { await call('ops_reached', { p_pickup: Number(b.dataset.rch), p_loc: await getLoc() }); toast(office ? 'Marked reached (by office)' : 'Reached — tap "Picked up" when you get the medicines'); reload(); }
+    catch (e) { geoFail(e); b.disabled = false; b.textContent = office ? '📍 Mark reached (for him)' : '📍 Reached distributor'; }
   }));
-  $$('[data-pk]', el).forEach((b) => (b.onclick = () => pickedDialog(groups.get(Number(b.dataset.pk)), Number(b.dataset.pk), reload)));
+  $$('[data-pk]', el).forEach((b) => (b.onclick = () => pickedDialog(groups.get(Number(b.dataset.pk)), Number(b.dataset.pk), reload, office)));
   $$('[data-gb]', el).forEach((b) => (b.onclick = () => {
     const w = modal(`<h3>Can't pick up?</h3><p class="small">It goes back to the manager to give to someone else.</p>
       <label class="field"><span>Reason</span><select id="gr"><option value="">Choose…</option>${GIVE_BACK.map((r) => opt(r, r)).join('')}</select></label>
@@ -436,7 +436,7 @@ function carryList(el, lines, reload, { office = false } = {}) {
     if (!ids.length) return toast('Tick the pickups you gave to the warehouse', 'error');
     b.disabled = true; b.textContent = 'Saving…';
     try { await call('ops_wh_handover', { p_pickups: ids, p_loc: await getLoc() }); toast('Saved — the warehouse must tap Received'); reload(); }
-    catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    catch (e) { geoFail(e); b.disabled = false; b.textContent = '🏬 Handed to warehouse'; }
   }));
   $$('[data-ho]', el).forEach((b) => (b.onclick = async () => {
     const card = b.closest('.ocard'), to = $('.hto', card).value;
@@ -466,7 +466,7 @@ function incomingList(el, lines, reload) {
   $$('[data-hn]', el).forEach((b) => (b.onclick = () => ans(b.dataset.hn, false)));
 }
 
-function pickedDialog(ls, pickupId, reload) {
+function pickedDialog(ls, pickupId, reload, office = false) {
   const wrap = document.createElement('div');
   wrap.className = 'modal-wrap';
   wrap.innerHTML = `<div class="modal"><h3>Picked up from ${esc(ls[0].dist_name || 'distributor')}</h3>
@@ -474,22 +474,37 @@ function pickedDialog(ls, pickupId, reload) {
     ${ls.map((l) => `<div class="oline"><div class="oname">${esc(l.item_name)} <span class="muted small">${esc(l.pack || '')}</span></div>
       <input type="number" min="0" step="1" class="got" data-id="${l.id}" value="${Number(l.qty) || 1}" style="width:70px"></div>`).join('')}
     <p class="muted small">Less than ordered? The rest goes back to the purchase team at once to order from another distributor.</p>
-    <label class="field"><span>Bill photo (optional)</span><input type="file" id="bill" accept="image/*" capture="environment"></label>
+    <label class="field"><span>Bill photo ${office ? '(optional when marking for him)' : '<b>(compulsory)</b>'}</span><input type="file" id="bill" accept="image/*" capture="environment"></label>
     <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Done — going to the warehouse</button></div></div>`;
   document.body.appendChild(wrap);
   wrap.onclick = async (ev) => {
     const x = ev.target.closest('[data-x]')?.dataset.x;
     if (ev.target === wrap || x === 'no') return wrap.remove();
     if (x !== 'yes') return;
+    const f = $('#bill', wrap).files[0];
+    if (!f && !office) return toast('Take a photo of the bill first', 'error');
     const btn = ev.target; btn.disabled = true; btn.textContent = 'Saving…';
     try {
-      const f = $('#bill', wrap).files[0];
       const [bill, loc] = await Promise.all([f ? uploadImage(f, 'bills') : null, getLoc()]);
       const got = Object.fromEntries($$('.got', wrap).map((i) => [i.dataset.id, i.value === '' ? null : Number(i.value)]));
       await call('ops_picked', { p_pickup: pickupId, p_got: got, p_bill: bill, p_loc: loc });
       wrap.remove(); toast('Picked up — take it to the warehouse'); reload();
-    } catch (err) { toast(err.message, 'error'); btn.disabled = false; btn.textContent = 'Done — going to the warehouse'; }
+    } catch (err) { geoFail(err); btn.disabled = false; btn.textContent = 'Done — going to the warehouse'; }
   };
+}
+
+// location check errors from the server → clear message for the delivery boy
+function geoFail(e) {
+  const m = String(e?.message || '');
+  let html = '';
+  if (m.includes('LOC_OFF')) html = '<h3>📍 Location is off</h3><p>Turn on <b>Location</b> on your phone and allow this app to use it, then tap again.</p><p class="muted small">Still not working? Call the office — they can mark it for you.</p>';
+  else if (m.includes('TOO_FAR|')) {
+    const [, d, name, r] = m.slice(m.indexOf('TOO_FAR|')).split('|'); const km = Number(d) >= 1000 ? `${(Number(d) / 1000).toFixed(1)} km` : `${d} m`;
+    html = `<h3>❌ You are ${km} from ${esc(name)}</h3><p>Tap again when you reach. Allowed: within ${esc(String(r).replace(/\D.*$/, ''))} m.</p><p class="muted small">If you are there: step outside the shop and tap again after 30 seconds. Still not working? Call the office.</p>`;
+  }
+  if (!html) return toast(m, 'error');
+  const w = modal(`${html}<div class="modal-actions"><button class="btn primary" data-x="no">OK</button></div>`);
+  w.onclick = (ev) => { if (ev.target === w || ev.target.closest('[data-x]')) w.remove(); };
 }
 
 // ---------- screens ----------
