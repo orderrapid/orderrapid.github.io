@@ -1,8 +1,8 @@
 // Rio Purchase App: customer orders to arrange, from the Rio list until the customer confirms on the call.
 // Same login as the purchase app (same site, same Supabase project).
 import { sb, configured, state } from '../js/db.js';
-import { esc, $, $$, toast } from '../js/ui.js';
-import { ops, bootstrap, role, jobs, hasJob, isOffice, isBoss, areaName, cleanOldFiles, hm, dur, minsSince } from './lib.js';
+import { esc, $, $$, toast, confirmBox } from '../js/ui.js';
+import { ops, bootstrap, role, jobs, hasJob, isOffice, isBoss, areaName, cleanOldFiles, hm, dur, minsSince, call } from './lib.js';
 import { drawBoard, drawShortScreen } from './board.js';
 import { drawPlace } from './place.js';
 import { drawPilot, drawStore, loadBoard } from './field.js';
@@ -140,11 +140,34 @@ async function checkAlerts() {
     ls.filter((l) => l.status === 'open' && l.stage === 5 && l.pickup_id && !l.pilot_id && !l.porter)
       .forEach((l) => { if (!back.has(l.pickup_id)) back.set(l.pickup_id, []); back.get(l.pickup_id).push(l); });
     const onPk = (location.hash.replace(/^#\/?/, '').split('?')[0]) === 'pickups';
-    box.innerHTML = back.size ? `<div class="gbalert"><b>⚠ ${back.size} pickup${back.size > 1 ? 's' : ''} given back — reassign</b>
+    // warehouse said "Not received" (not handed again, not received) · distributor's own delivery 2 h past the promised time
+    const byPlace = (f) => { const m = new Map(); ls.filter(f).forEach((l) => { if (!m.has(l.place_id)) m.set(l.place_id, []); m.get(l.place_id).push(l); }); return m; };
+    const nr = byPlace((l) => l.status === 'open' && l.stage === 6 && l.o_notrecv_at && !l.o_wh_received_at && !l.o_wh_handover_at);
+    const late = byPlace((l) => l.status === 'open' && l.stage === 6 && l.delivery === 'direct' && !l.o_wh_received_at && l.o_eta_due && Date.now() - Date.parse(l.o_eta_due) > 2 * 3600e3);
+    const phoneOf = (name) => (ops.pilots.find((p) => p.name === name) || {}).mobile || '';
+    const meds = (g) => `${g.length} med${g.length > 1 ? 's' : ''}`;
+    const parts = [];
+    if (back.size) parts.push(`<div class="gbalert"><b>⚠ ${back.size} pickup${back.size > 1 ? 's' : ''} given back — reassign</b>
       ${[...back.values()].slice(0, 5).map((g) => { const l = g[0];
-        return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(l.dist_name || '')} · ${esc(areaName(l.warehouse_id))} · ${g.length} med${g.length > 1 ? 's' : ''} — given back by <b>${esc(l.given_back_by || '')}</b>${l.given_back_at ? ` ${hm(l.given_back_at)} (${dur(minsSince(l.given_back_at))} ago)` : ''}${l.give_back_reason ? ` · ${esc(l.give_back_reason)}` : ''}</div>`; }).join('')}
+        return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(l.dist_name || '')} · ${esc(areaName(l.warehouse_id))} · ${meds(g)} — given back by <b>${esc(l.given_back_by || '')}</b>${l.given_back_at ? ` ${hm(l.given_back_at)} (${dur(minsSince(l.given_back_at))} ago)` : ''}${l.give_back_reason ? ` · ${esc(l.give_back_reason)}` : ''}</div>`; }).join('')}
       ${back.size > 5 ? `<div class="gbrow">+ ${back.size - 5} more</div>` : ''}
-      ${onPk ? '' : '<a class="btn small" href="#/pickups">Reassign now</a>'}</div>` : '';
+      ${onPk ? '' : '<a class="btn small" href="#/pickups">Reassign now</a>'}</div>`);
+    if (nr.size) parts.push(`<div class="gbalert"><b>❌ ${nr.size} bill${nr.size > 1 ? 's' : ''} NOT received at the warehouse</b>
+      ${[...nr.values()].slice(0, 5).map((g) => { const l = g[0], who = l.o_notrecv_from || l.carrier_name || '', ph = phoneOf(who) || phoneOf(l.carrier_name);
+        return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(l.dist_name || '')} · ${esc(areaName(l.warehouse_id))} · ${meds(g)} — <b>${esc(l.o_notrecv_by || 'warehouse')}</b> said not received ${hm(l.o_notrecv_at)}${l.o_notrecv_reason ? ` (${esc(l.o_notrecv_reason)})` : ''}${who ? ` · handed by <b>${esc(who)}</b>` : ''}
+          <span class="gbbtns">${ph ? `<a class="btn small" href="tel:${esc(ph)}">📞 Call ${esc(who || l.carrier_name)}</a>` : ''}<button class="btn small" data-oa="${l.place_id}" data-arr="${esc(l.arr_no || '')}">↩ Order again</button></span></div>`; }).join('')}
+      ${nr.size > 5 ? `<div class="gbrow">+ ${nr.size - 5} more — see Store → Receive bill</div>` : ''}</div>`);
+    if (late.size) parts.push(`<div class="gbalert amber"><b>⏰ ${late.size} distributor deliver${late.size > 1 ? 'ies' : 'y'} late by 2 h or more</b>
+      ${[...late.values()].slice(0, 5).map((g) => { const l = g[0], d = ops.distributors.find((x) => String(x.id) === String(l.distributor_id)) || {};
+        return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(l.dist_name || '')} · ${esc(areaName(l.warehouse_id))} · ${meds(g)} — promised ${hm(l.o_eta_due)} (${dur(minsSince(l.o_eta_due))} late)
+          <span class="gbbtns">${d.phone ? `<a class="btn small" href="tel:${esc(d.phone)}">📞 Chase distributor</a>` : ''}<button class="btn small" data-oa="${l.place_id}" data-arr="${esc(l.arr_no || '')}">↩ Order again</button></span></div>`; }).join('')}</div>`);
+    box.innerHTML = parts.join('');
+    $$('[data-oa]', box).forEach((b) => (b.onclick = async () => {
+      if (!(await confirmBox({ title: `Order again — ${b.dataset.arr}`, ok: 'Yes, order again', cancel: 'Cancel',
+        html: '<p>The medicines go back to <b>Place order</b> to order again (from the same or another distributor).</p><p class="muted small">Stock / extra items on this bill are closed.</p>' }))) return;
+      try { const n = await call('ops_order_again', { p_order: Number(b.dataset.oa), p_note: null }); toast(`${n} medicine(s) back in Place order`); route(); }
+      catch (e) { toast(e.message, 'error'); }
+    }));
   } catch { /* keep the last banner */ }
   alertBusy = false;
 }

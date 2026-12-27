@@ -184,3 +184,10 @@ html,body{overflow-x:hidden}
 .gbalert{margin:8px 12px;padding:10px 12px;border-radius:10px;background:#fee2e2;border:1px solid #f87171;color:#7f1d1d}
 .gbalert .gbrow{font-size:13px;margin-top:4px}
 .gbalert .btn{margin-top:8px}
+
+/* update 55: not received */
+.gbalert.amber{background:#fef3c7;border-color:#f59e0b;color:#78350f}
+.gbalert .gbbtns{display:inline-flex;gap:6px;margin-left:6px;flex-wrap:wrap}
+.gbalert .gbbtns .btn{margin-top:4px}
+.nrbtn{margin-top:6px;color:#b91c1c;border-color:#fca5a5}
+.nrchip{white-space:normal;display:block;margin:4px 0}

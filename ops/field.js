@@ -74,6 +74,10 @@ export function wireMore(el, lines, reload) {
   }));
 }
 
+// warehouse said "Not received" and nobody has handed it over again yet
+export const notRecvNote = (l0) => (l0.o_notrecv_at && !l0.o_wh_handover_at && !l0.o_wh_received_at
+  ? `<div class="chip bad small nrchip">❌ Warehouse (${esc(l0.o_notrecv_by || '')}) said NOT received ${hm(l0.o_notrecv_at)}${l0.o_notrecv_reason ? ` — ${esc(l0.o_notrecv_reason)}` : ''}${l0.o_notrecv_from ? ` · handed by ${esc(l0.o_notrecv_from)}` : ''}</div>` : '');
+
 // ---------- store-team lists (also used on the board) ----------
 // mode: recv | bill | put (stage 6, one card per distributor bill) · wait (7) · call (8) · done (closed today by the call)
 const W_MODES = ['recv', 'bill', 'put'];
@@ -276,7 +280,7 @@ async function billList(el, sel, mode, lines, reload) {
       : `Brought by <b>${esc(l0.o_wh_handover_by || l0.carrier_name || l0.porter || '')}</b>${l0.pk_picked_by && l0.pk_picked_by !== (l0.o_wh_handover_by || l0.carrier_name) ? ` (picked by ${esc(l0.pk_picked_by)})` : ''}${l0.o_wh_handover_at ? ` · handed ${hm(l0.o_wh_handover_at)}` : ''}`;
     const got = (l) => (l.pickup_short ? ` <span class="chip warn small">got ${fmtNum(l.picked_qty)} of ${fmtNum(Number(l.qty) + Number(l.pickup_short))}</span>` : '');
     let foot = '';
-    if (mode === 'recv') foot = `<label class="btn primary wide cam">📷 Receive — take photo of the bill<input type="file" accept="image/*" capture="environment" data-rcv="${l0.place_id}" hidden></label>`;
+    if (mode === 'recv') foot = `${notRecvNote(l0)}<label class="btn primary wide cam">📷 Receive — take photo of the bill<input type="file" accept="image/*" capture="environment" data-rcv="${l0.place_id}" hidden></label>${l0.o_wh_handover_at && l0.delivery !== 'direct' ? `<button class="btn wide nrbtn" data-nr="${l0.place_id}">❌ Not received</button>` : ''}`;
     const wb = WB.find((b) => String(b.ops_order_id) === String(l0.place_id));
     if (mode === 'bill') foot = `<div class="muted small">Received ${hm(l0.o_wh_received_at)} by ${esc(l0.o_wh_received_by || '')}${wb ? ` · ${wb.med_count || '?'} medicine(s)${wb.amount ? ` · ₹${fmtNum(Math.round(wb.amount))}` : ''}` : ''} ${l0.o_wh_bill_path ? `· <a href="#" data-ph="${esc(l0.o_wh_bill_path)}">see bill photo</a>` : ''}</div>${taskBtns(wb, 'upload')}`;
     if (mode === 'put') foot = `<div class="muted small">Bill uploaded ${hm(l0.o_bill_entered_at)}</div>${taskBtns(wb, 'putaway')}`;
@@ -286,6 +290,24 @@ async function billList(el, sel, mode, lines, reload) {
       <div class="ofoot">${foot}</div></div>`;
   }).join('');
   const byPlace = (id) => sel.filter((l) => String(l.place_id) === String(id));
+  $$('[data-nr]', el).forEach((b) => (b.onclick = () => {
+    const l0 = byPlace(b.dataset.nr)[0] || {};
+    const w = modal(`<h3>❌ Not received — ${esc(l0.arr_no || '')}</h3>
+      <p class="small">${esc(l0.o_wh_handover_by || 'The delivery boy')} tapped "Handed to warehouse" at ${hm(l0.o_wh_handover_at)}. What happened?</p>
+      ${['Nothing came', 'Bag came without bill', 'Wrong bag / other area', 'Other'].map((r, i) => `<label class="check"><input type="radio" name="nrr" value="${r}" ${i ? '' : 'checked'}> ${r}</label>`).join('')}
+      <label class="field"><span>Note</span><input id="nrn" placeholder="e.g. he left the bag at the shop counter"></label>
+      <p class="muted small">It goes back to the delivery boy, and the purchase team is told at once.</p>
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save — not received</button></div>`);
+    w.onclick = async (ev) => {
+      const x = ev.target.closest('[data-x]')?.dataset.x;
+      if (ev.target === w || x === 'no') return w.remove();
+      if (x !== 'yes') return;
+      const r = $('input[name=nrr]:checked', w)?.value, n = $('#nrn', w).value.trim();
+      if (r === 'Other' && !n) return toast('Write what happened', 'error');
+      try { await call('ops_wh_not_received', { p_order: Number(b.dataset.nr), p_reason: r, p_note: n }); w.remove(); toast('Saved — sent back to the delivery boy, purchase team told'); reload(); }
+      catch (err) { toast(err.message, 'error'); }
+    };
+  }));
   $$('label.cam', el).forEach((l) => (l.onclick = () => { const i = l.querySelector('input'); if (i) i._st = new Date(); }));
   $$('[data-rcv]', el).forEach((inp) => (inp.onchange = () => {
     const ls = byPlace(inp.dataset.rcv), l0 = ls[0] || {};
@@ -427,7 +449,8 @@ function carryList(el, lines, reload, { office = false } = {}) {
         <div class="oname"><b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')} · ${groups.get(l0.pickup_id).length} med(s) · picked ${hm(l0.pk_picked_at)}${l0.pk_picked_by && l0.pk_picked_by !== l0.carrier_name ? ` by ${esc(l0.pk_picked_by)}` : ''}</span>
           ${l0.handover_to ? `<div class="chip warn small">Waiting for ${esc(l0.handover_name)} to accept</div> <button class="btn ghost small" data-hx="${l0.pickup_id}">Cancel</button>` : ''}
           ${l0.handover_refused ? `<div class="chip bad small">${esc(l0.handover_refused)}</div>` : ''}
-          ${l0.o_wh_handover_at ? `<div class="chip ok small">Given to warehouse ${hm(l0.o_wh_handover_at)} — waiting for them to tap Received</div>` : ''}</div></label>`).join('')}
+          ${l0.o_wh_handover_at ? `<div class="chip ok small">Given to warehouse ${hm(l0.o_wh_handover_at)} — waiting for them to tap Received</div>` : ''}
+          ${notRecvNote(l0)}${notRecvNote(l0) && !office ? '<div class="small bad-text">Hand it over again, or call the office.</div>' : ''}</div></label>`).join('')}
       <div class="ofoot row wrap"><button class="btn primary" data-wh="${cid}">🏬 Handed to warehouse</button>
         <select class="hto"><option value="">Hand over to…</option>${pilotOpts(cid)}</select>
         <button class="btn" data-ho="${cid}">🤝 Hand over ticked</button></div></div>`).join('');
