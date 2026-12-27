@@ -4,6 +4,7 @@ import { lightStart, lightEnd } from './work.js';
 import { ops, areaName, call, opt, VIA, hm, dur, minsSince, promise, lateBy, attention, waLink, fileUrl, target } from './lib.js';
 import { loadBoard } from './field.js';
 import { notifyOrders } from './notify.js';
+import { billCheckBox } from './billcheck.js';
 
 const S = { when: new Date().getHours() >= 20 || new Date().getHours() < 7 ? 'morning' : 'now', area: '', odate: '', sdate: '', via: 'call', dist: '', started: null, tick: new Map(), deliv: '', pilot: '', porter: '', invoice: '', openRow: null, eta: '', extra: [] };
 let others = {};            // line id → name of who else is ticking it
@@ -35,6 +36,10 @@ export async function drawPlace(el) {
   const xc = new Map();
   all.filter((l) => l.place_id && l.pk_picked_at && !l.o_crosscheck_at && l.status !== 'cancelled' && minsSince(l.pk_picked_at) < 2880)
     .forEach((l) => { if (!xc.has(l.place_id)) xc.set(l.place_id, []); xc.get(l.place_id).push(l); });
+  // distributor delivers directly / porter: check the bill in the distributor's software or from the warehouse photo
+  const dc = new Map();
+  all.filter((l) => l.place_id && l.status === 'open' && l.stage === 6 && !l.o_crosscheck_at && !l.pk_picked_at && (l.delivery === 'direct' || l.delivery === 'porter' || (l.porter && !l.pilot_id)) && minsSince(l.placed_at) < 4320)
+    .forEach((l) => { if (!dc.has(l.place_id)) dc.set(l.place_id, []); dc.get(l.place_id).push(l); });
 
   el.innerHTML = `
     <div class="ohdr"><h2>Place order</h2>${shortN ? `<a class="btn ghost small" href="#/short">Short — tell customer (${shortN})</a>` : ''}<button class="btn ghost small" id="rf">Refresh</button></div>
@@ -45,7 +50,12 @@ export async function drawPlace(el) {
           <div class="muted small">${ls.map((l) => `${esc(l.item_name)} ×${fmtNum(l.picked_qty ?? l.qty)}`).join(', ')}</div></div>
           <div class="oact">${m > target('crosscheck') ? `<span class="chip bad">Late ${dur(m - target('crosscheck'))}</span>` : `<span class="chip">${dur(m)}</span>`}
             ${l0.bill_path ? `<button class="btn ghost small" data-bp="${esc(l0.bill_path)}">Bill photo</button>` : ''}
-            <button class="btn small" data-xc="${l0.place_id}">✔ Checked OK</button></div></div>`; }).join('')}</div>` : ''}
+            <button class="btn small" data-xcb="${l0.place_id}">🧾 Check bill</button></div></div>`; }).join('')}</div>` : ''}
+    ${dc.size ? `<div class="ocard xcheck"><div class="ohead"><b>Bill check — distributor direct / porter (${dc.size})</b><span class="muted small">check in the distributor's software or from the warehouse photo; anything missing goes back to the list below</span></div>
+      ${[...dc.values()].map((ls) => { const l0 = ls[0];
+        return `<div class="oline"><div class="oname"><b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')} · ${esc(areaName(l0.warehouse_id))} · ${l0.delivery === 'direct' ? 'distributor direct' : `porter ${esc(l0.porter || '')}`} · placed ${hm(l0.placed_at)} by ${esc(l0.placed_by || '')}${l0.o_wh_received_at ? ' · <b>received at warehouse</b>' : ''}</span>
+          <div class="muted small">${ls.map((l) => `${esc(l.item_name)} ×${fmtNum(l.qty)}`).join(', ')}</div></div>
+          <div class="oact">${l0.placed_by === ops.me.name ? '<span class="chip small">Your order</span>' : ''}<button class="btn small" data-xcb="${l0.place_id}">🧾 Check bill</button></div></div>`; }).join('')}</div>` : ''}
     <div class="pfilters">
       <label class="field"><span>Order date</span><input type="date" id="fo" value="${S.odate}"></label>
       <label class="field"><span>Scheduled date</span><select id="fs"><option value="">All</option>${[...new Set(lines.filter((l) => String(l.warehouse_id) === S.area && l.scheduled_at).map((l) => ist(l.scheduled_at)))].sort().map((x) => opt(x, x.split('-').reverse().join('-'), S.sdate)).join('')}${opt('none', 'Unscheduled', S.sdate)}</select></label>
@@ -178,6 +188,7 @@ export async function drawPlace(el) {
     if (v.startsWith('p:')) { S.deliv = 'pilot'; S.pilot = v.slice(2); } else S.deliv = v;
     redraw();
   };
+  $$('[data-xcb]', el).forEach((b) => (b.onclick = () => billCheckBox(all.filter((l) => String(l.place_id) === b.dataset.xcb && l.status === 'open' && [5, 6].includes(l.stage)), () => redraw())));
   $$('[data-xc]', el).forEach((b) => (b.onclick = async () => { try { await call('ops_crosscheck', { p_order: Number(b.dataset.xc) }); toast('Cross-checked'); redraw(); } catch (e) { toast(e.message, 'error'); } }));
   $$('[data-bp]', el).forEach((b) => (b.onclick = async () => { const u = await fileUrl(b.dataset.bp); if (u) window.open(u, '_blank'); else toast('Photo not found', 'error'); }));
   $$('[data-wa]', el).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); notifyOrders([Number(b.dataset.wa)], { again: true }); }));
@@ -199,6 +210,10 @@ export async function drawPlace(el) {
     if (S.deliv === 'pilot' && !S.pilot) return toast('Choose the delivery boy', 'error');
     if (S.deliv === 'porter' && !S.porter.trim()) return toast('Type the porter name / booking', 'error');
     if (S.extra.length && !ticked.length) return toast('Type the qty for at least one customer medicine', 'error');
+    // re-ordering a bounced medicine from the same distributor that bounced it
+    const again = ticked.filter((l) => ['bounced', 'pickup short'].includes(l.problem) && d && (l.problem_note || '').toLowerCase().includes(String(d.name || '').toLowerCase()));
+    if (again.length && !(await confirmBox({ title: 'Same distributor bounced it', ok: 'Order anyway', cancel: 'Choose another distributor',
+      html: `<p><b>${esc(d.name)}</b> bounced ${again.map((l) => `<b>${esc(l.item_name)}</b>`).join(', ')} earlier. Order from them again?</p>` }))) return;
     $('#pgo', el).disabled = true;
     const morning = S.deliv !== 'direct' && S.when === 'morning';
     try {

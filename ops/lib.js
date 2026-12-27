@@ -23,7 +23,7 @@ export const distName = (id) => ops.distributors.find((d) => String(d.id) === St
 export const pilotName = (id) => ops.pilots.find((p) => String(p.id) === String(id))?.name || '';
 // a warehouse person's areas (first = main)
 export const myAreas = () => (ops.me?.areas?.length ? ops.me.areas : ops.me?.area ? [ops.me.area] : []);
-export const target = (k) => Number(ops.settings?.targets?.[k] ?? ({ pilot_wait: 20, carry_max: 120 }[k] ?? 60));
+export const target = (k) => Number(ops.settings?.targets?.[k] ?? ({ pilot_wait: 20, carry_max: 120, billcheck: 10 }[k] ?? 60));
 
 // what each step waits for (ops_lines.stage)
 export const STAGE = {

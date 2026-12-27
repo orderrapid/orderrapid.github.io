@@ -209,3 +209,8 @@ html,body{overflow-x:hidden}
 /* update 59: area switcher */
 .areasw{display:inline-flex;align-items:center;gap:6px}
 .areasw select{min-width:150px}
+
+/* update 61: bill check */
+.bcphoto{margin:6px 0 10px}
+.bcphoto img{max-width:100%;max-height:320px;border-radius:8px;border:1px solid #ddd;display:block;margin-bottom:4px}
+.bcwait{margin:6px 0}

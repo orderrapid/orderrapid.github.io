@@ -11,6 +11,7 @@ import { drawTracker } from './tracker.js';
 import { drawActivity } from './activity.js';
 import { drawStockBills } from './stockbills.js';
 import { drawWorkBar } from './work.js';
+import { checkWaiting, billCheckBox } from './billcheck.js';
 
 const app = $('#app');
 const ROLE = { admin: 'Admin', manager: 'Manager', purchase: 'Purchase', pilot: 'Pilot', store: 'Store team' };
@@ -164,9 +165,14 @@ async function checkAlerts() {
     // carrying medicines too long (not handed to the warehouse)
     let boys = []; try { boys = (await call('ops_pilot_board')) || []; } catch { boys = []; }
     const longC = boys.filter((r) => r.carry_from && minsSince(r.carry_from) > target('carry_max'));
-    // warehouse found a medicine short / wrong at bill upload → back in Place order until ordered again
-    const shortW = ls.filter((l) => l.status === 'open' && l.stage === 3 && ['short received', 'wrong / not received'].includes(l.problem));
-    if (shortW.length) parts.push(`<div class="gbalert amber"><b>⚠ Warehouse found ${shortW.length} medicine${shortW.length > 1 ? 's' : ''} short / wrong — order again</b>
+    // delivery boy waiting at the distributor for the bill check (the person who placed it first)
+    const bc = checkWaiting(ls);
+    if (bc.length) parts.unshift(`<div class="gbalert"><b>🧾 ${bc.length} bill check${bc.length > 1 ? 's' : ''} waiting — delivery boy is at the distributor</b>
+      ${bc.slice(0, 6).map((g) => { const l = g[0], m = minsSince(l.o_billchk_at); return `<div class="gbrow">${l.placed_by === ops.me.name ? '<b>Your order</b> · ' : ''}${esc(l.arr_no || '')} · ${esc(l.dist_name || '')} · ${esc(areaName(l.warehouse_id))} · ${esc(l.o_billchk_by || '')} waiting <b class="${m >= target('billcheck') ? 'bad-text' : ''}">${dur(m)}</b>
+        <span class="gbbtns"><button class="btn small primary" data-bck="${l.place_id}">🧾 Check bill</button></span></div>`; }).join('')}</div>`);
+    // warehouse found a medicine short / wrong, or a distributor bounced it → back in Place order until ordered again
+    const shortW = ls.filter((l) => l.status === 'open' && l.stage === 3 && ['short received', 'wrong / not received', 'bounced', 'pickup short'].includes(l.problem));
+    if (shortW.length) parts.push(`<div class="gbalert amber"><b>🔁 ${shortW.length} medicine${shortW.length > 1 ? 's' : ''} bounced / short — order again</b>
       ${shortW.slice(0, 6).map((l) => `<div class="gbrow"><b>${esc(l.item_name)}</b> ×${fmtNum(l.qty)} · ${esc(areaName(l.warehouse_id))} · #${esc(l.order_no || '')} — ${esc(l.problem_note || l.problem)} <span class="muted">(${esc(l.problem_by || '')} ${hm(l.problem_at)})</span></div>`).join('')}
       ${shortW.length > 6 ? `<div class="gbrow">+ ${shortW.length - 6} more</div>` : ''}
       ${(location.hash.replace(/^#\/?/, '').split('?')[0]) === 'place' ? '' : '<a class="btn small" href="#/place">Order the rest</a>'}</div>`);
@@ -178,6 +184,7 @@ async function checkAlerts() {
       ${longC.map((r) => `<div class="gbrow"><b>${esc(r.name)}</b> · ${r.carrying} bill(s) since ${hm(r.carry_from)} (${dur(minsSince(r.carry_from))}) — not handed to the warehouse${r.callback_at ? ` · asked to come back ${hm(r.callback_at)}` : ''}
         <span class="gbbtns">${r.mobile ? `<a class="btn small" href="tel:${esc(String(r.mobile).replace(/\D/g, '').slice(-10))}">📞 Call</a>` : ''}${r.callback_at ? '' : `<button class="btn small" data-cbk="${r.id}">🔙 Ask to come back</button>`}</span></div>`).join('')}</div>`);
     box.innerHTML = parts.join('');
+    $$('[data-bck]', box).forEach((b) => (b.onclick = () => billCheckBox(ls.filter((l) => String(l.place_id) === b.dataset.bck && l.status === 'open' && [5, 6].includes(l.stage)), () => route())));
     $$('[data-cbk]', box).forEach((b) => (b.onclick = async () => { try { await call('ops_pilot_callback', { p_user: b.dataset.cbk }); toast('Sent — it shows on his phone'); checkAlerts(); } catch (e) { toast(e.message, 'error'); } }));
     $$('[data-oa]', box).forEach((b) => (b.onclick = async () => {
       if (!(await confirmBox({ title: `Order again — ${b.dataset.arr}`, ok: 'Yes, order again', cancel: 'Cancel',

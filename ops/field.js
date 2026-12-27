@@ -6,6 +6,7 @@ import { notifyOrders } from './notify.js';
 import { ops, waLink, role, isOffice, areaName, distName, byOrder, waitInfo, lateBy, minsSince, dur, hm, promise, attention,
   telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target, whStep, getLoc, CALL_RESULT, isBoss, myAreas } from './lib.js';
 import { startTask, endTask, pauseForReceive, offerResume, loadMe, workState, lightStart, lightEnd } from './work.js';
+import { billCheckBox } from './billcheck.js';
 
 export async function loadBoard(wh, days = 0) {
   return sb.rpc('ops_board', { p_warehouse_id: wh ? Number(wh) : null, p_days: days }).then(check);
@@ -351,6 +352,19 @@ async function billList(el, sel, mode, lines, reload) {
   wireMore(el, lines, reload);
 }
 
+// delivery boy at the distributor: send the bill for check → wait → picked up
+function billStep(l0, id) {
+  if (!l0.o_billchk_at) return `<button class="btn primary" data-bs="${id}">📷 Send bill for check</button>`;
+  if (!l0.o_check_result) {
+    const m = minsSince(l0.o_billchk_at), left = Math.ceil(target('billcheck') - m);
+    return `<div class="note warn small bcwait">⏳ <b>Waiting for purchase check…</b> (${dur(m)}) — please wait at the distributor${left > 0 ? ` · you can leave without check in ${left} min` : ''}</div>
+      ${left <= 0 ? `<button class="btn" data-pkn="${id}">Leave without check</button>` : ''}<button class="btn ghost small" data-rfp="1">Refresh</button>`;
+  }
+  const g = l0.o_billchk_got || {};
+  return `<div class="note ${l0.o_check_result === 'short' ? 'warn' : 'ok'} small">${l0.o_check_result === 'short' ? '⚠ <b>Take it — some medicines bounced</b>' : l0.o_check_result === 'ok' ? `✔ <b>Checked by ${esc(l0.o_crosscheck_by || 'purchase')} — you can leave</b>` : 'Not checked — leaving after the wait'}</div>
+    <button class="btn primary" data-pkc="${id}">✔ Picked up — going on</button>`;
+}
+
 // ---------- pickups (one short line per arrangement no; tap to open) ----------
 const openPk = new Set();
 const GIVE_BACK = ['Not on duty', 'Urgent leave', 'Distributor closed', 'Other'];
@@ -391,7 +405,7 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
         ${l0.o_reached_at ? `<div class="note small">📍 Reached ${hm(l0.o_reached_at)} · waiting ${dur(minsSince(l0.o_reached_at))}</div>` : ''}
         <div class="ofoot row wrap">${office ? `<button class="btn" data-re="${id}">${none ? 'Reassign' : 'Change delivery boy'}</button>`
           : `<button class="btn" data-gb="${id}">Can't pick up — give back</button>`}
-          ${none ? '' : !l0.o_reached_at && !office ? `<button class="btn primary" data-rch="${id}">📍 Reached distributor</button>` : `${office && !l0.o_reached_at ? `<button class="btn" data-rch="${id}">📍 Mark reached (for him)</button>` : ''}<button class="btn primary" data-pk="${id}">Picked up${office ? ' (for him)' : ''}</button>`}</div></div>` : ''}
+          ${none ? '' : !l0.o_reached_at && !office ? `<button class="btn primary" data-rch="${id}">📍 Reached distributor</button>` : office ? `${!l0.o_reached_at ? `<button class="btn" data-rch="${id}">📍 Mark reached (for him)</button>` : ''}${l0.o_billchk_at && !l0.o_check_result ? `<button class="btn" data-bcp="${l0.place_id}">🧾 Check bill</button>` : ''}<button class="btn primary" data-pk="${id}">Picked up (for him)</button>` : billStep(l0, id)}</div></div>` : ''}
     </div>`;
   }).join('');
   $$('[data-tog]', el).forEach((h) => (h.onclick = () => { const id = Number(h.dataset.tog); openPk.has(id) ? openPk.delete(id) : openPk.add(id); pickupList(el, lines, reload, { office }); }));
@@ -401,6 +415,15 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
     catch (e) { geoFail(e); b.disabled = false; b.textContent = office ? '📍 Mark reached (for him)' : '📍 Reached distributor'; }
   }));
   $$('[data-pk]', el).forEach((b) => (b.onclick = () => pickedDialog(groups.get(Number(b.dataset.pk)), Number(b.dataset.pk), reload, office)));
+  $$('[data-bcp]', el).forEach((b) => (b.onclick = () => billCheckBox(lines.filter((l) => String(l.place_id) === b.dataset.bcp && l.status === 'open' && [5, 6].includes(l.stage)), reload)));
+  $$('[data-rfp]', el).forEach((b) => (b.onclick = () => reload()));
+  $$('[data-bs]', el).forEach((b) => (b.onclick = () => sendBillDialog(groups.get(Number(b.dataset.bs)), Number(b.dataset.bs), reload)));
+  // checked (or waited long enough): pick up with the checked quantities and the bill photo already sent
+  $$('[data-pkc], [data-pkn]', el).forEach((b) => (b.onclick = async () => {
+    const id = Number(b.dataset.pkc || b.dataset.pkn); b.disabled = true;
+    try { const loc = await getLoc(); await call('ops_picked', { p_pickup: id, p_got: {}, p_bill: null, p_loc: loc }); toast('Picked up'); whatNext(reload, loc); }
+    catch (e) { b.disabled = false; const m = String(e.message || ''); if (m.includes('BILL_WAIT|')) toast(`Wait for the purchase check — ${m.split('BILL_WAIT|')[1]} min more`, 'error'); else geoFail(e); }
+  }));
   $$('[data-gb]', el).forEach((b) => (b.onclick = () => {
     const w = modal(`<h3>Can't pick up?</h3><p class="small">It goes back to the manager to give to someone else.</p>
       <label class="field"><span>Reason</span><select id="gr"><option value="">Choose…</option>${GIVE_BACK.map((r) => opt(r, r)).join('')}</select></label>
@@ -530,6 +553,28 @@ function incomingList(el, lines, reload) {
   $$('[data-hn]', el).forEach((b) => (b.onclick = () => ans(b.dataset.hn, false)));
 }
 
+function sendBillDialog(ls, pickupId, reload) {
+  const w = modal(`<h3>📷 Send bill for check — ${esc(ls[0].dist_name || '')}</h3>
+    <p class="muted small">Write how many you got of each (0 = not given) and take a photo of the bill. The purchase team checks it; wait at the distributor.</p>
+    ${ls.map((l) => `<div class="oline"><div class="oname">${esc(l.item_name)} <span class="muted small">${esc(l.pack || '')} · ordered ${fmtNum(l.qty)}</span></div>
+      <input type="number" min="0" step="1" class="got" data-id="${l.id}" value="${Number(l.qty) || 1}" style="width:70px"></div>`).join('')}
+    <label class="field"><span>Bill photo <b>(compulsory)</b></span><input type="file" id="sbp" accept="image/*" capture="environment"></label>
+    <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Send for check</button></div>`);
+  w.onclick = async (ev) => {
+    const x = ev.target.closest('[data-x]')?.dataset.x;
+    if (ev.target === w || x === 'no') return w.remove();
+    if (x !== 'yes') return;
+    const f = $('#sbp', w).files[0]; if (!f) return toast('Take a photo of the bill first', 'error');
+    const btn = ev.target; btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const [photo, loc] = await Promise.all([uploadImage(f, 'bills'), getLoc()]);
+      const got = Object.fromEntries($$('.got', w).map((i) => [i.dataset.id, i.value === '' ? null : Number(i.value)]));
+      await call('ops_bill_check_send', { p_pickup: pickupId, p_got: got, p_photo: photo, p_loc: loc });
+      w.remove(); toast('Sent — wait for the purchase check'); reload();
+    } catch (e) { geoFail(e); btn.disabled = false; btn.textContent = 'Send for check'; }
+  };
+}
+
 function pickedDialog(ls, pickupId, reload, office = false) {
   const wrap = document.createElement('div');
   wrap.className = 'modal-wrap';
@@ -630,6 +675,8 @@ async function boysNow(box, reload) {
 function geoFail(e) {
   const m = String(e?.message || '');
   let html = '';
+  if (m.includes('BILL_SEND')) return toast('Send the bill for check first (📷 Send bill for check)', 'error');
+  if (m.includes('BILL_WAIT|')) return toast(`Wait for the purchase check — ${m.split('BILL_WAIT|')[1].split(/\D/)[0]} min more`, 'error');
   if (m.includes('LOC_OFF')) html = '<h3>📍 Location is off</h3><p>Turn on <b>Location</b> on your phone and allow this app to use it, then tap again.</p><p class="muted small">Still not working? Call the office — they can mark it for you.</p>';
   else if (m.includes('TOO_FAR|')) {
     const [, d, name, r] = m.slice(m.indexOf('TOO_FAR|')).split('|'); const km = Number(d) >= 1000 ? `${(Number(d) / 1000).toFixed(1)} km` : `${d} m`;
