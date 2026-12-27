@@ -129,9 +129,10 @@ export async function endTask(c) {
       const w = box(`<h3>End bill upload — ${esc(b.dist || '')} ${esc(b.bill_no || '')}</h3>
         <div class="seg"><label><input type="radio" name="ed" value="done" checked> ✔ Upload done in Rio</label>
           ${canDraft ? '<label><input type="radio" name="ed" value="draft"> 📝 Put on draft — needs manager approval</label>' : ''}</div>
-        <div id="edone">${lines.length ? `<p class="small">Tick only what is wrong or missing (goes back to the purchase team). Nothing ticked = all OK.</p>
-          ${lines.map((l) => `<label class="check"><input type="checkbox" class="wr" value="${l.id}"> ${esc(l.item_name)} ×${l.qty ?? ''}</label>`).join('')}
-          <label class="field"><span>What is wrong (if any)</span><input id="wn"></label>` : ''}</div>
+        <div id="edone">${lines.length ? `<p class="small">Tick only what is <b>short, wrong or missing</b> and write how many came (0 = none). Only the missing part goes back to the purchase team. Nothing ticked = all OK.</p>
+          ${lines.map((l) => `<div class="oline wrongl"><label class="check"><input type="checkbox" class="wr" value="${l.id}"> ${esc(l.item_name)} <span class="muted small">ordered ${l.qty ?? ''}</span></label>
+            <label class="small gotq">Came <input type="number" min="0" step="1" class="gq" data-id="${l.id}" data-q="${l.qty ?? ''}" value="0" style="width:60px"> of ${l.qty ?? ''}</label></div>`).join('')}
+          <label class="field"><span>What is wrong (if any)</span><input id="wn" placeholder="e.g. 1 strip short, broken strip, wrong pack"></label>` : ''}</div>
         <div id="edraft" style="display:none"><p class="small">Who will approve? (choose)</p>
           <div class="seg row"><label><input type="radio" name="af" value="manager"> Manager</label><label><input type="radio" name="af" value="ho"> Head office</label></div>
           <p class="small">Why is it on draft?</p>
@@ -158,7 +159,13 @@ export async function endTask(c) {
           }
           const bad = $$('.wr:checked', w).map((i) => Number(i.value)), note = $('#wn', w)?.value.trim() || '';
           if (bad.length && !note) return toast('Write what is wrong', 'error');
-          await call('work_end', { p_id: c.id, p_wrong: bad, p_note: note });
+          const got = {};
+          for (const id of bad) {
+            const inp = $(`.gq[data-id="${id}"]`, w), q = Number(inp?.value || 0), max = Number(inp?.dataset.q || 0);
+            if (q < 0 || (max && q >= max)) return toast(`"Came" must be less than ordered (${max})`, 'error');
+            got[id] = q;
+          }
+          await call('work_end', { p_id: c.id, p_wrong: bad, p_note: note, p_got: got });
           w.remove(); toast('Bill upload ended — now put away'); res(true);
         } catch (err) { toast(err.message, 'error'); }
       };

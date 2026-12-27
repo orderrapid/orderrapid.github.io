@@ -323,19 +323,26 @@ async function billList(el, sel, mode, lines, reload) {
   }));
   $$('[data-wrong]', el).forEach((b) => (b.onclick = () => {
     const opts = byPlace(b.dataset.wrong);
-    const w = modal(`<h3>Which medicine is wrong or missing?</h3>
-      ${opts.map((l) => `<label class="check"><input type="checkbox" value="${l.id}"> ${esc(l.item_name)} ×${fmtNum(l.qty)}</label>`).join('')}
-      <label class="field"><span>What is wrong</span><input id="wn" placeholder="e.g. not in the bag, 10 Tablet instead of 15, broken strip"></label>
-      <p class="muted small">Ticked ones go back to the purchase team's Place order list. The rest are marked entered in Rio.</p>
+    const w = modal(`<h3>Which medicine is short, wrong or missing?</h3>
+      <p class="muted small">Tick it and write <b>how many came</b> (0 = none). Only the missing part goes back to the purchase team.</p>
+      ${opts.map((l) => `<div class="oline wrongl"><label class="check"><input type="checkbox" value="${l.id}"> ${esc(l.item_name)} <span class="muted small">${esc(l.pack || '')} · ordered ${fmtNum(l.qty)}</span></label>
+        <label class="small gotq">Came <input type="number" min="0" max="${Number(l.qty) || ''}" step="1" class="gq" data-id="${l.id}" value="0" style="width:64px"> of ${fmtNum(l.qty)}</label></div>`).join('')}
+      <label class="field"><span>What is wrong</span><input id="wn" placeholder="e.g. 1 strip short, not in the bag, 10 Tablet instead of 15, broken strip"></label>
       <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Save</button></div>`);
     w.onclick = async (ev) => {
       const x = ev.target.closest('[data-x]')?.dataset.x;
       if (ev.target === w || x === 'no') return w.remove();
       if (x !== 'yes') return;
-      const bad = $$('input:checked', w).map((i) => Number(i.value));
-      if (!bad.length) return toast('Tick the wrong medicine', 'error');
+      const bad = $$('input[type=checkbox]:checked', w).map((i) => Number(i.value));
+      if (!bad.length) return toast('Tick the short / wrong medicine', 'error');
       if (!$('#wn', w).value.trim()) return toast('Write what is wrong', 'error');
-      try { await call('ops_bill_entered', { p_order: Number(b.dataset.wrong), p_wrong: bad, p_note: $('#wn', w).value }); w.remove(); toast('Saved'); reload(); }
+      const got = {};
+      for (const id of bad) {
+        const q = Number($(`.gq[data-id="${id}"]`, w).value || 0), l = opts.find((o) => o.id === id);
+        if (q < 0 || (l && Number(l.qty) && q >= Number(l.qty))) return toast(`${l?.item_name || 'Medicine'}: "came" must be less than ordered (${fmtNum(l?.qty)})`, 'error');
+        got[id] = q;
+      }
+      try { await call('ops_bill_entered', { p_order: Number(b.dataset.wrong), p_wrong: bad, p_note: $('#wn', w).value, p_got: got }); w.remove(); toast('Saved — the missing part is back with the purchase team'); reload(); }
       catch (err) { toast(err.message, 'error'); }
     };
   }));

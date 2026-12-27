@@ -201,3 +201,7 @@ html,body{overflow-x:hidden}
 .whgrp:first-of-type{border-top:0}
 .whhead{padding:2px 12px;font-size:14px}
 .whgrp .row{padding:4px 12px}
+
+/* update 58: short received */
+.wrongl{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.wrongl .gotq{white-space:nowrap}

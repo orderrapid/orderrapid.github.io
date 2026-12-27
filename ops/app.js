@@ -1,7 +1,7 @@
 // Rio Purchase App: customer orders to arrange, from the Rio list until the customer confirms on the call.
 // Same login as the purchase app (same site, same Supabase project).
 import { sb, configured, state } from '../js/db.js';
-import { esc, $, $$, toast, confirmBox } from '../js/ui.js';
+import { esc, $, $$, toast, confirmBox, fmtNum } from '../js/ui.js';
 import { ops, bootstrap, role, jobs, hasJob, isOffice, isBoss, areaName, cleanOldFiles, hm, dur, minsSince, call, target } from './lib.js';
 import { drawBoard, drawShortScreen } from './board.js';
 import { drawPlace } from './place.js';
@@ -23,7 +23,7 @@ const SCREENS = [
   ['board', 'Board', '▦', ['admin', 'manager', 'purchase'], drawBoard],
   ['pickups', 'Pickups', '🛵', ['admin', 'manager', 'purchase', 'pilot'], drawPilot],
   ['store', 'Store', '✔', ['admin', 'manager', 'purchase', 'store'], drawStore],
-  ['upload', 'Upload', '⇪', ['admin', 'manager', 'purchase', 'store'], drawUpload],
+  ['upload', 'Upload', '⇪', ['admin', 'manager', 'purchase'], drawUpload],
   ['perf', 'Score', '★', ['admin', 'manager', 'purchase', 'pilot', 'store'], drawPerf],
   ['activity', 'Activity', '⏱', ['admin', 'manager'], drawActivity],
   ['bills', 'Stock bills', '🧾', ['admin', 'manager', 'purchase'], drawStockBills],
@@ -164,6 +164,12 @@ async function checkAlerts() {
     // carrying medicines too long (not handed to the warehouse)
     let boys = []; try { boys = (await call('ops_pilot_board')) || []; } catch { boys = []; }
     const longC = boys.filter((r) => r.carry_from && minsSince(r.carry_from) > target('carry_max'));
+    // warehouse found a medicine short / wrong at bill upload → back in Place order until ordered again
+    const shortW = ls.filter((l) => l.status === 'open' && l.stage === 3 && ['short received', 'wrong / not received'].includes(l.problem));
+    if (shortW.length) parts.push(`<div class="gbalert amber"><b>⚠ Warehouse found ${shortW.length} medicine${shortW.length > 1 ? 's' : ''} short / wrong — order again</b>
+      ${shortW.slice(0, 6).map((l) => `<div class="gbrow"><b>${esc(l.item_name)}</b> ×${fmtNum(l.qty)} · ${esc(areaName(l.warehouse_id))} · #${esc(l.order_no || '')} — ${esc(l.problem_note || l.problem)} <span class="muted">(${esc(l.problem_by || '')} ${hm(l.problem_at)})</span></div>`).join('')}
+      ${shortW.length > 6 ? `<div class="gbrow">+ ${shortW.length - 6} more</div>` : ''}
+      ${(location.hash.replace(/^#\/?/, '').split('?')[0]) === 'place' ? '' : '<a class="btn small" href="#/place">Order the rest</a>'}</div>`);
     const porterLate = byPlace((l) => l.status === 'open' && l.stage === 6 && l.pk_porter_at && !l.o_wh_received_at && !l.o_wh_handover_at && minsSince(l.pk_porter_at) > target('carry_max'));
     if (porterLate.size) parts.push(`<div class="gbalert amber"><b>🚚 With porter for more than ${dur(target('carry_max'))}</b>
       ${[...porterLate.values()].map((g) => { const l = g[0]; return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(areaName(l.warehouse_id))} · porter <b>${esc(l.porter || '')}</b> since ${hm(l.pk_porter_at)} (${dur(minsSince(l.pk_porter_at))}) — not received
