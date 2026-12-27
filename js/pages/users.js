@@ -10,6 +10,7 @@ const ROLES = [
   ['store', 'Warehouse / Store team (Rio Purchase App)'],
 ];
 
+const areaSummary = (ar) => (ar.length ? `${esc(state.warehouses.find((w) => String(w.id) === String(ar[0]))?.name || '?')}${ar.length > 1 ? ` <b>+${ar.length - 1}</b>` : ''}` : '<span class="warn-text">Choose area</span>') + ' ▾';
 export default {
   title: 'Users',
   roles: ['admin'],
@@ -40,7 +41,8 @@ export default {
               <td class="nowrap small">${['purchase', 'store', 'pilot', 'manager'].includes(u.role) ? [['purchase', 'Purchase'], ['store', 'Warehouse'], ['pilot', 'Delivery']].filter(([j]) => j !== u.role && !(u.role === 'manager' && j === 'purchase'))
                 .map(([j, l]) => `<label class="check"><input type="checkbox" class="xj" value="${j}" ${(u.extra_roles || []).includes(j) ? 'checked' : ''}> ${l}</label>`).join(' ') : ''}</td>
               <td>${u.role === 'store' || (u.extra_roles || []).includes('store') ? (() => { const ar = (u.ops_areas && u.ops_areas.length ? u.ops_areas : (u.ops_warehouse_id ? [u.ops_warehouse_id] : [])).map(String);
-                return `<div class="areas">${state.warehouses.map((w) => `<label class="check small"><input type="checkbox" class="area" value="${w.id}" ${ar.includes(String(w.id)) ? 'checked' : ''}> ${esc(w.name)}${ar[0] === String(w.id) && ar.length > 1 ? ' <span class="muted">(main)</span>' : ''}</label>`).join('')}</div>`; })() : ''}</td>
+                return `<details class="areadd" data-ar="${ar.join(',')}"><summary>${areaSummary(ar)}</summary><div class="areas">${state.warehouses.map((w) => `<label class="check small"><input type="checkbox" class="area" value="${w.id}" ${ar.includes(String(w.id)) ? 'checked' : ''}> ${esc(w.name)}</label>`).join('')}
+                  <div class="muted small">First ticked = main area</div></div></details>`; })() : ''}</td>
               <td><input class="mob" inputmode="numeric" maxlength="13" placeholder="${u.role === 'pilot' ? '10-digit mobile' : 'optional'}" value="${esc(u.mobile || '')}" style="width:120px"></td>
               <td>${me ? 'On' : `<button class="btn ghost small act" data-a="${u.active}">${u.active ? 'On — block' : 'Blocked — allow'}</button>`}</td>
               <td class="nowrap">${showLeft ? `<span class="muted small">left ${fmtDate(u.left_at)}${u.left_by ? ` · by ${esc(u.left_by)}` : ''}</span> <button class="btn ghost small back">Bring back</button>`
@@ -58,13 +60,23 @@ export default {
       try { await sb.from('profiles').update({ role: s.value }).eq('user_id', s.closest('tr').dataset.id).then(check); toast('Role saved'); this.render(el); }
       catch (e) { toast(e.message, 'error'); }
     }));
+    // areas dropdown: only one open at a time, closes when clicking elsewhere
+    $$('details.areadd', el).forEach((d) => d.addEventListener('toggle', () => {
+      if (!d.open) return;
+      $$('details.areadd[open]', el).forEach((o) => { if (o !== d) o.open = false; });
+      // place the list under the button (fixed, so the table's scroll box doesn't cut it off)
+      const r = d.querySelector('summary').getBoundingClientRect(), box = d.querySelector('.areas');
+      box.style.left = `${Math.min(r.left, window.innerWidth - 240)}px`; box.style.top = `${r.bottom + 4}px`;
+    }));
+    if (!this.areaScroll) { this.areaScroll = true; window.addEventListener('scroll', () => document.querySelectorAll('details.areadd[open]').forEach((d) => { d.open = false; }), true); }
+    if (!this.areaClose) { this.areaClose = true; document.addEventListener('click', (e) => { document.querySelectorAll('details.areadd[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; }); }); }
     $$('input.area', el).forEach((c) => (c.onchange = async () => {
       const tr = c.closest('tr'), boxes = $$('input.area', tr);
       // keep the main (first) area first; newly ticked ones go after it
-      const before = (tr.dataset.areas ? tr.dataset.areas.split(',') : boxes.filter((b) => b.defaultChecked).map((b) => b.value));
+      const dd = tr.querySelector('details.areadd'), before = (tr.dataset.areas ?? dd?.dataset.ar ?? '').split(',').filter(Boolean);
       let list = before.filter((v) => boxes.find((b) => b.value === v)?.checked);
       boxes.filter((b) => b.checked && !list.includes(b.value)).forEach((b) => list.push(b.value));
-      try { await sb.rpc('set_store_areas', { p_user: tr.dataset.id, p_areas: list.map(Number) }).then(check); tr.dataset.areas = list.join(','); toast(list.length ? `Areas saved: ${list.map((v) => state.warehouses.find((w) => String(w.id) === v)?.name).join(', ')}` : 'No area — choose at least one', list.length ? '' : 'error'); }
+      try { await sb.rpc('set_store_areas', { p_user: tr.dataset.id, p_areas: list.map(Number) }).then(check); tr.dataset.areas = list.join(','); const sm = tr.querySelector('.areadd summary'); if (sm) sm.innerHTML = areaSummary(list); toast(list.length ? `Areas saved: ${list.map((v) => state.warehouses.find((w) => String(w.id) === v)?.name).join(', ')}` : 'No area — choose at least one', list.length ? '' : 'error'); }
       catch (e) { toast(/set_store_areas/.test(e.message) ? 'Run SQL file 47 first' : e.message, 'error'); c.checked = !c.checked; }
     }));
     $$('input.mob', el).forEach((i) => (i.onchange = async () => {
