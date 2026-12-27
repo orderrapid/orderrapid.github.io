@@ -458,7 +458,8 @@ function carryList(el, lines, reload, { office = false } = {}) {
     const ids = $$('.hc:checked', b.closest('.ocard')).map((c) => Number(c.value));
     if (!ids.length) return toast('Tick the pickups you gave to the warehouse', 'error');
     b.disabled = true; b.textContent = 'Saving…';
-    try { await call('ops_wh_handover', { p_pickups: ids, p_loc: await getLoc() }); toast('Saved — the warehouse must tap Received'); reload(); }
+    try { await call('ops_wh_handover', { p_pickups: ids, p_loc: await getLoc() }); toast('Saved — the warehouse must tap Received');
+      if (!office) { try { await call('ops_pilot_set', { p_state: 'free', p_pickup: null, p_loc: null }); } catch { /* not a delivery boy */ } } reload(); }
     catch (e) { geoFail(e); b.disabled = false; b.textContent = '🏬 Handed to warehouse'; }
   }));
   $$('[data-ho]', el).forEach((b) => (b.onclick = async () => {
@@ -498,7 +499,7 @@ function pickedDialog(ls, pickupId, reload, office = false) {
       <input type="number" min="0" step="1" class="got" data-id="${l.id}" value="${Number(l.qty) || 1}" style="width:70px"></div>`).join('')}
     <p class="muted small">Less than ordered? The rest goes back to the purchase team at once to order from another distributor.</p>
     <label class="field"><span>Bill photo ${office ? '(optional when marking for him)' : '<b>(compulsory)</b>'}</span><input type="file" id="bill" accept="image/*" capture="environment"></label>
-    <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Done — going to the warehouse</button></div></div>`;
+    <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Done — picked up</button></div></div>`;
   document.body.appendChild(wrap);
   wrap.onclick = async (ev) => {
     const x = ev.target.closest('[data-x]')?.dataset.x;
@@ -511,9 +512,61 @@ function pickedDialog(ls, pickupId, reload, office = false) {
       const [bill, loc] = await Promise.all([f ? uploadImage(f, 'bills') : null, getLoc()]);
       const got = Object.fromEntries($$('.got', wrap).map((i) => [i.dataset.id, i.value === '' ? null : Number(i.value)]));
       await call('ops_picked', { p_pickup: pickupId, p_got: got, p_bill: bill, p_loc: loc });
-      wrap.remove(); toast('Picked up — take it to the warehouse'); reload();
-    } catch (err) { geoFail(err); btn.disabled = false; btn.textContent = 'Done — going to the warehouse'; }
+      wrap.remove(); toast('Picked up');
+      if (office) reload(); else whatNext(reload, loc);
+    } catch (err) { geoFail(err); btn.disabled = false; btn.textContent = 'Done — picked up'; }
   };
+}
+
+// after a pickup (or any time): next pickup (nearest first) / go to warehouse / wait for more orders
+const kmTxt = (m) => (m == null ? '' : m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${m} m`);
+export async function whatNext(reload, loc0 = null) {
+  const loc = loc0 || await getLoc();
+  let next = [], me = {};
+  try { [next, me] = await Promise.all([call('ops_my_next', { p_loc: loc }), call('ops_pilot_board').then((r) => (r || [])[0] || {})]); } catch { /* still offer warehouse / wait */ }
+  const w = modal(`<h3>What next?</h3>
+    ${(next || []).map((x, i) => `<label class="check wn"><input type="radio" name="wn" value="next:${x.pickup_id}" ${i ? '' : 'checked'}> → <b>${esc(x.dist_name || '')}</b>${x.dist_m != null ? ` <span class="chip small">${kmTxt(x.dist_m)}</span>` : ''} <span class="muted small">${esc(x.arr_no || '')} · ${x.meds} med(s)</span></label>`).join('')}
+    <label class="check wn"><input type="radio" name="wn" value="warehouse" ${(next || []).length ? '' : 'checked'}> 🏬 <b>Go to warehouse</b>${me.carrying ? ` <span class="muted small">carrying ${me.carrying} bill(s)</span>` : ''}</label>
+    <label class="check wn"><input type="radio" name="wn" value="wait"> ⏳ <b>Wait here for more orders</b> <span class="muted small">up to ${target('pilot_wait')} min</span></label>
+    <div class="modal-actions"><button class="btn primary" data-x="yes">OK</button></div>`);
+  w.onclick = async (ev) => {
+    if (!ev.target.closest('[data-x]')) return;
+    const v = $('input[name=wn]:checked', w)?.value || 'warehouse', [st, pk] = v.split(':');
+    try { await call('ops_pilot_set', { p_state: st, p_pickup: pk ? Number(pk) : null, p_loc: loc }); } catch (e) { toast(e.message, 'error'); }
+    w.remove(); if (st === 'next') openPk.add(Number(pk)); reload();
+  };
+}
+const STATE_TXT = { next: (r) => `→ going to <b>${esc(r.dist || 'next distributor')}</b>`, warehouse: () => '🏬 going to warehouse', wait: () => '⏳ waiting for more orders', free: () => 'free' };
+// the delivery boy's own status line (top of My pickups)
+async function myStatus(box, reload) {
+  let r = {}; try { r = ((await call('ops_pilot_board')) || [])[0] || {}; } catch { return; }
+  const waitM = r.state === 'wait' ? minsSince(r.at) : 0, over = waitM >= target('pilot_wait');
+  box.innerHTML = r.callback_at ? `<div class="note error pstat">🔙 <b>${esc(r.callback_by || 'Office')} asks you to come back to the warehouse</b> (${hm(r.callback_at)})
+      <div class="row"><button class="btn primary small" data-ps="warehouse">OK — going to warehouse</button></div></div>`
+    : r.state === 'wait' ? `<div class="note ${over ? 'warn' : ''} pstat">⏳ Waiting for more orders since ${hm(r.at)} (${dur(waitM)})${over ? `<div><b>No new order in ${target('pilot_wait')} min — go to the warehouse?</b></div>` : ''}
+      <div class="row"><button class="btn primary small" data-ps="warehouse">🏬 Go to warehouse</button>${over ? '<button class="btn small" data-ps="wait">Wait 10 more min</button>' : ''}<button class="btn ghost small" data-ps="ask">What next?</button></div></div>`
+    : r.state && r.state !== 'free' ? `<div class="note pstat">${STATE_TXT[r.state](r)} · since ${hm(r.at)} <button class="btn ghost small" data-ps="ask">Change</button></div>` : '';
+  $$('[data-ps]', box).forEach((b) => (b.onclick = async () => {
+    if (b.dataset.ps === 'ask') return whatNext(reload);
+    try { await call('ops_pilot_set', { p_state: b.dataset.ps, p_pickup: null, p_loc: await getLoc() }); reload(); } catch (e) { toast(e.message, 'error'); }
+  }));
+  if (over && !r.callback_at && !myStatus.rang) { myStatus.rang = true; ring(); }
+  if (!over) myStatus.rang = false;
+}
+// office: every delivery boy right now
+async function boysNow(box, reload) {
+  let rows = []; try { rows = (await call('ops_pilot_board')) || []; } catch { return; }
+  rows = rows.filter((r) => r.carrying || r.to_pick || (r.state && r.state !== 'free') || r.callback_at);
+  if (!rows.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<h3 class="sub">Delivery boys now</h3><div class="scroll"><table class="tbl compact"><tr><th>Delivery boy</th><th>Now</th><th>Carrying</th><th class="num">To pick</th><th></th></tr>
+    ${rows.map((r) => { const cm = r.carry_from ? minsSince(r.carry_from) : 0, cbad = cm > target('carry_max'), wm = r.state === 'wait' ? minsSince(r.at) : 0;
+      return `<tr><td><b>${esc(r.name)}</b></td>
+        <td>${r.state && r.state !== 'free' ? `${STATE_TXT[r.state](r)} <span class="muted small">since ${hm(r.at)}</span>${r.state === 'wait' && wm >= target('pilot_wait') ? ` <span class="chip warn small">waiting ${dur(wm)}</span>` : ''}` : '<span class="muted">—</span>'}
+          ${r.callback_at ? `<div class="small bad-text">🔙 asked to come back by ${esc(r.callback_by || '')} ${hm(r.callback_at)}</div>` : ''}</td>
+        <td>${r.carrying ? `${r.carrying} bill(s)${r.carry_from ? ` · since ${hm(r.carry_from)} <span class="${cbad ? 'chip bad small' : 'muted small'}">${dur(cm)}</span>` : ''}` : '—'}</td>
+        <td class="num">${r.to_pick || 0}</td>
+        <td class="nowrap">${r.mobile ? `<a class="btn ghost small" href="${telLink(r.mobile)}">📞</a>` : ''}${r.carrying && !r.callback_at ? `<button class="btn small" data-cb="${r.id}">🔙 Ask to come back</button>` : ''}</td></tr>`; }).join('')}</table></div>`;
+  $$('[data-cb]', box).forEach((b) => (b.onclick = async () => { try { await call('ops_pilot_callback', { p_user: b.dataset.cb }); toast('Sent — it shows on his phone'); reload(); } catch (e) { toast(e.message, 'error'); } }));
 }
 
 // location check errors from the server → clear message for the delivery boy
@@ -560,7 +613,7 @@ export async function drawPilot(el) {
   el.innerHTML = `<div class="ohdr"><h2>${office ? 'Pickups' : 'My pickups'}</h2><button class="btn ghost small" id="rf">Refresh</button></div>
     ${office && mv.length ? `<div class="calling"><b>Move all of</b><select id="mf">${mv.map(([id, n]) => opt(id, n)).join('')}</select><b>to</b>
       <select id="mt"><option value="">Choose…</option>${pilotOpts('')}</select><button class="btn" id="mgo">Move + WhatsApp</button></div>` : ''}
-    <div id="inc"></div>
+    <div id="pst"></div><div id="inc"></div>${office ? '<div id="bnow"></div>' : ''}
     <h3 class="sub">To pick up</h3><div id="pl"></div>
     <h3 class="sub">Carrying to warehouse</h3><div id="cl"></div>
     <h3 class="sub">Picked up today (${new Set(done.map((l) => l.pickup_id ?? l.id)).size})</h3>
@@ -574,6 +627,7 @@ export async function drawPilot(el) {
     ring();
   }
   if (!office) incomingList($('#inc', el), lines, reload);
+  if (!office) myStatus($('#pst', el), reload); else boysNow($('#bnow', el), reload);
   pickupList($('#pl', el), lines, reload, { office });
   carryList($('#cl', el), lines, reload, { office });
   if ($('#mgo', el)) $('#mgo', el).onclick = async () => {

@@ -2,7 +2,7 @@
 // Same login as the purchase app (same site, same Supabase project).
 import { sb, configured, state } from '../js/db.js';
 import { esc, $, $$, toast, confirmBox } from '../js/ui.js';
-import { ops, bootstrap, role, jobs, hasJob, isOffice, isBoss, areaName, cleanOldFiles, hm, dur, minsSince, call } from './lib.js';
+import { ops, bootstrap, role, jobs, hasJob, isOffice, isBoss, areaName, cleanOldFiles, hm, dur, minsSince, call, target } from './lib.js';
 import { drawBoard, drawShortScreen } from './board.js';
 import { drawPlace } from './place.js';
 import { drawPilot, drawStore, loadBoard } from './field.js';
@@ -161,7 +161,14 @@ async function checkAlerts() {
       ${[...late.values()].slice(0, 5).map((g) => { const l = g[0], d = ops.distributors.find((x) => String(x.id) === String(l.distributor_id)) || {};
         return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(l.dist_name || '')} · ${esc(areaName(l.warehouse_id))} · ${meds(g)} — promised ${hm(l.o_eta_due)} (${dur(minsSince(l.o_eta_due))} late)
           <span class="gbbtns">${d.phone ? `<a class="btn small" href="tel:${esc(d.phone)}">📞 Chase distributor</a>` : ''}<button class="btn small" data-oa="${l.place_id}" data-arr="${esc(l.arr_no || '')}">↩ Order again</button></span></div>`; }).join('')}</div>`);
+    // carrying medicines too long (not handed to the warehouse)
+    let boys = []; try { boys = (await call('ops_pilot_board')) || []; } catch { boys = []; }
+    const longC = boys.filter((r) => r.carry_from && minsSince(r.carry_from) > target('carry_max'));
+    if (longC.length) parts.push(`<div class="gbalert amber"><b>🛵 Carrying medicines for more than ${dur(target('carry_max'))}</b>
+      ${longC.map((r) => `<div class="gbrow"><b>${esc(r.name)}</b> · ${r.carrying} bill(s) since ${hm(r.carry_from)} (${dur(minsSince(r.carry_from))}) — not handed to the warehouse${r.callback_at ? ` · asked to come back ${hm(r.callback_at)}` : ''}
+        <span class="gbbtns">${r.mobile ? `<a class="btn small" href="tel:${esc(String(r.mobile).replace(/\D/g, '').slice(-10))}">📞 Call</a>` : ''}${r.callback_at ? '' : `<button class="btn small" data-cbk="${r.id}">🔙 Ask to come back</button>`}</span></div>`).join('')}</div>`);
     box.innerHTML = parts.join('');
+    $$('[data-cbk]', box).forEach((b) => (b.onclick = async () => { try { await call('ops_pilot_callback', { p_user: b.dataset.cbk }); toast('Sent — it shows on his phone'); checkAlerts(); } catch (e) { toast(e.message, 'error'); } }));
     $$('[data-oa]', box).forEach((b) => (b.onclick = async () => {
       if (!(await confirmBox({ title: `Order again — ${b.dataset.arr}`, ok: 'Yes, order again', cancel: 'Cancel',
         html: '<p>The medicines go back to <b>Place order</b> to order again (from the same or another distributor).</p><p class="muted small">Stock / extra items on this bill are closed.</p>' }))) return;

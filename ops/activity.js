@@ -52,6 +52,7 @@ function boys(box, data) {
         .forEach((g) => ev.push({ at: g.at, kind: g.from === name ? 'gave' : 'took', p, other: g.from === name ? g.to : g.from }));
       (p.log || []).filter((g) => g.action === 'warehouse: not received' && g.from === name).forEach((g) => ev.push({ at: g.at, kind: 'nr', p, other: g.to, note: g.note }));
     });
+    (data.status || []).filter((g) => g.who === name).forEach((g) => ev.push({ at: g.at, kind: 'st', g }));
     const wh = new Map();   // one hand-over tap can cover many pickups
     ps.filter((p) => p.wh_handover_at && p.wh_handover_by === name).forEach((p) => {
       const k = p.wh_handover_at; if (!wh.has(k)) wh.set(k, { at: p.wh_handover_at, kind: 'wh', ps: [] }); wh.get(k).ps.push(p);
@@ -60,8 +61,14 @@ function boys(box, data) {
     ev.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     const waits = [], travels = [];
     const rowsHtml = ev.map((e, i) => {
-      const prev = ev[i - 1];
+      const prev = ev.slice(0, i).reverse().find((x) => x.kind !== 'st');
       let gap = '';
+      if (e.kind === 'st') {
+        const nx = ev.slice(i + 1).find((x) => x.kind !== 'st' || x.g.state !== e.g.state), m = nx ? mins(e.at, nx.at) : null;
+        const t = { wait: `⏳ Waiting for more orders${m != null ? ` — <b>${dur(m)}</b>` : ''}`, next: `→ Chose next pickup: <b>${esc(e.g.dist || '')}</b>`, warehouse: '🏬 Going to warehouse',
+          free: '', callback: `🔙 Office (${esc(e.g.note || '')}) asked to come back` }[e.g.state];
+        return t ? `<div class="astop"><span class="jt">${hm(e.at)}</span><span class="${e.g.state === 'callback' || (e.g.state === 'wait' && m > target('pilot_wait')) ? 'bad-text' : 'muted'}">${t}</span></div>` : '';
+      }
       if (e.kind === 'nr') return `<div class="astop"><span class="jt">${hm(e.at)}</span><span class="bad-text">❌ <b>Warehouse (${esc(e.other || '')}) said NOT received</b> ${esc(e.p.arr_no || '')}${e.note ? ` — ${esc(e.note)}` : ''}</span></div>`;
       if (e.kind === 'gave' || e.kind === 'took') return `<div class="astop"><span class="jt">${hm(e.at)}</span><span>🤝 <b>${e.kind === 'gave' ? `Gave ${esc(e.p.arr_no || '')} to ${esc(e.other || '')}` : `Took ${esc(e.p.arr_no || '')} from ${esc(e.other || '')}`}</b> <span class="muted small">${esc(e.p.dist || '')}</span></span></div>`;
       if (prev && e.kind !== 'pick') {
@@ -83,18 +90,19 @@ function boys(box, data) {
         <div class="small">${e.ps.every((p) => p.wh_received_at) ? `received ${hm(e.ps[0].wh_received_at)}` : '<span class="bad-text">not received yet</span>'}</div></span></div>`;
     }).join('');
     const nrN = ev.filter((e) => e.kind === 'nr').length;
+    const waitMin = ev.reduce((t, e, i) => { if (e.kind !== 'st' || e.g.state !== 'wait') return t; const nx = ev.slice(i + 1).find((x) => x.kind !== 'st' || x.g.state !== 'wait'); return t + (nx ? mins(e.at, nx.at) : 0); }, 0);
     const quick = ps.filter((p) => p.reached_by === name && p.reached_at && p.picked_at && mins(p.reached_at, p.picked_at) < 1).length;
     const stops = ps.filter((p) => p.picked_by === name || p.reached_by === name);
     const first = ev[0]?.at, last = ev[ev.length - 1]?.at;
     // km: from stamp to stamp in time order (reached → picked if no reached → warehouse)
     const pts = []; let noLoc = 0;
     ev.forEach((e) => { const loc = e.kind === 'reach' ? (e.p.reached_loc?.lat ? e.p.reached_loc : e.p.picked_loc) : e.kind === 'pick' ? (e.p.reached_at && e.p.reached_by === name ? null : e.p.picked_loc) : e.kind === 'wh' ? e.ps[0].wh_handover_loc : null;
-      if (e.kind === 'gave' || e.kind === 'took' || e.kind === 'nr' || (e.kind === 'pick' && e.p.reached_at && e.p.reached_by === name)) return;
+      if (e.kind === 'gave' || e.kind === 'took' || e.kind === 'nr' || e.kind === 'st' || (e.kind === 'pick' && e.p.reached_at && e.p.reached_by === name)) return;
       if (loc?.lat) pts.push(loc); else noLoc++; });
     let km = 0; for (let i = 1; i < pts.length; i++) km += kmBetween(pts[i - 1], pts[i]);
     kmOf.set(name, { km, stops: pts.length, noLoc });
     return `<div class="ocard"><div class="ohead"><div><b>${esc(name)}</b> <span class="muted small">${stops.length} stop(s) · ${fmtNum(stops.reduce((t, p) => t + (p.meds || 0), 0))} medicines${first ? ` · ${hm(first)} – ${hm(last)} (${dur(mins(first, last))})` : ''}</span></div></div>
-      <div class="asum small">${kmOf.get(name).stops > 1 ? `🛣 <b>${kmOf.get(name).km.toFixed(1)} km</b> straight line · about <b>${Math.round(kmOf.get(name).km * ROAD)} km</b> by road · ` : ''}${kmOf.get(name).noLoc ? `<span class="bad-text">${kmOf.get(name).noLoc} stop(s) without location</span> · ` : ''}Avg wait at distributor <b>${D(avg(waits))}</b> · avg travel <b>${D(avg(travels))}</b>${quick ? ` · <span class="bad-text">${quick} tap(s) less than 1 min apart</span>` : ''}${nrN ? ` · <span class="bad-text">${nrN} "not received" at warehouse</span>` : ''}</div>
+      <div class="asum small">${kmOf.get(name).stops > 1 ? `🛣 <b>${kmOf.get(name).km.toFixed(1)} km</b> straight line · about <b>${Math.round(kmOf.get(name).km * ROAD)} km</b> by road · ` : ''}${kmOf.get(name).noLoc ? `<span class="bad-text">${kmOf.get(name).noLoc} stop(s) without location</span> · ` : ''}Avg wait at distributor <b>${D(avg(waits))}</b> · avg travel <b>${D(avg(travels))}</b>${quick ? ` · <span class="bad-text">${quick} tap(s) less than 1 min apart</span>` : ''}${nrN ? ` · <span class="bad-text">${nrN} "not received" at warehouse</span>` : ''}${waitMin ? ` · waited for orders <b>${dur(waitMin)}</b>` : ''}</div>
       <div class="atl">${rowsHtml}</div></div>`;
   }).join('');
   const dw = [...distWait.entries()].map(([d, ms]) => [d, avg(ms), ms.length]).sort((a, b) => b[1] - a[1]);

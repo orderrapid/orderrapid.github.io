@@ -140,12 +140,13 @@ const TKEYS = [['order', 'Place order (after it comes in)'], ['inform', 'Tell cu
   ['carry', 'Carry to warehouse (after pickup)'], ['receive', 'Warehouse receives bill (after hand-over)'],
   ['arrival', 'Distributor-direct bill received (after order)'], ['bill', 'Bill entered in Rio (after received)'],
   ['putaway', 'Put away (after Rio entry)'], ['call', 'Call customer (after ready)'],
-  ['grn', 'Stock bill: GRN in Rio (after received)'], ['sputaway', 'Stock bill: put away (after GRN)'], ['eta_hour', '"Same day" means received by this hour (0–23, e.g. 21 = 9 pm)']];
+  ['grn', 'Stock bill: GRN in Rio (after received)'], ['sputaway', 'Stock bill: put away (after GRN)'], ['eta_hour', '"Same day" means received by this hour (0–23, e.g. 21 = 9 pm)'],
+  ['pilot_wait', 'Delivery boy waiting for more orders (max, then asked to go to warehouse)'], ['carry_max', 'Delivery boy carrying medicines (max, then red for office)']];
 export async function drawSettings(el) {
   const s = ops.settings, t = s.targets || {}, ph = s.store_phone || {};
   el.innerHTML = `<div class="ohdr"><h2>Settings</h2></div>
     <div class="card"><h3>Target times (minutes)</h3>
-      <div class="grid2">${TKEYS.map(([k, l]) => `<label class="field"><span>${l}</span><input type="number" min="1" data-t="${k}" value="${t[k] ?? ''}"></label>`).join('')}</div>
+      <div class="grid2">${TKEYS.map(([k, l]) => `<label class="field"><span>${l}</span><input type="number" min="1" data-t="${k}" value="${t[k] ?? ({ pilot_wait: 20, carry_max: 120 }[k] ?? '')}"></label>`).join('')}</div>
       <button class="btn primary" id="st">Save targets</button></div>
     <div class="card"><h3>Go-live date</h3><p class="muted small">Rio lines created before this date are not imported.</p>
       <input type="date" id="gl" value="${esc(s.go_live || '')}"> <button class="btn" id="sg">Save</button></div>

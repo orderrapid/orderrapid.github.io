@@ -20,7 +20,7 @@ export const isBoss = () => ['admin', 'manager'].includes(role());
 export const areaName = (id) => ops.warehouses.find((w) => String(w.id) === String(id))?.name || '';
 export const distName = (id) => ops.distributors.find((d) => String(d.id) === String(id))?.name || '';
 export const pilotName = (id) => ops.pilots.find((p) => String(p.id) === String(id))?.name || '';
-export const target = (k) => Number(ops.settings?.targets?.[k] ?? 60);
+export const target = (k) => Number(ops.settings?.targets?.[k] ?? ({ pilot_wait: 20, carry_max: 120 }[k] ?? 60));
 
 // what each step waits for (ops_lines.stage)
 export const STAGE = {
