@@ -91,7 +91,7 @@ function shell() {
       <nav class="onav">${s.map(([k, l]) => `<a href="#/${k}" data-k="${k}">${l}</a>`).join('')}</nav>
       <div class="who">
         ${isOffice() ? '<a class="btn ghost small" href="../">Purchase app</a>' : ''}
-        <span class="badge">${esc(ops.me.name)} · ${jobs().map((j) => ROLE[j] || j).join(' + ')}${ops.me.area ? ` · ${esc(areaName(ops.me.area))}` : ''}</span>
+        <span class="badge">${esc(ops.me.name)} · ${jobs().map((j) => ROLE[j] || j).join(' + ')}${(ops.me.areas || []).length > 1 ? ` · ${ops.me.areas.map((a) => esc(areaName(a))).join(', ')}` : ops.me.area ? ` · ${esc(areaName(ops.me.area))}` : ''}</span>
         <button class="btn ghost small" id="out">Sign out</button>
       </div>
     </header>

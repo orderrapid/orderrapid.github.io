@@ -4,7 +4,7 @@ import { esc, $, $$, toast, confirmBox, fmtNum } from '../js/ui.js';
 import { sb, check } from '../js/db.js';
 import { notifyOrders } from './notify.js';
 import { ops, waLink, role, isOffice, areaName, distName, byOrder, waitInfo, lateBy, minsSince, dur, hm, promise, attention,
-  telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target, whStep, getLoc, CALL_RESULT, isBoss } from './lib.js';
+  telLink, call, opt, uploadImage, fileUrl, PROBLEMS, target, whStep, getLoc, CALL_RESULT, isBoss, myAreas } from './lib.js';
 import { startTask, endTask, pauseForReceive, offerResume, loadMe, workState, lightStart, lightEnd } from './work.js';
 
 export async function loadBoard(wh, days = 0) {
@@ -226,7 +226,8 @@ export async function stockList(el, area, reload, part, arrLines = []) {
   const mine = WB.filter((b) => b.kind === 'stock');
   const up = mine.filter((b) => !b.upload_end), put = mine.filter((b) => b.upload_end && !b.put_away_at), done = mine.filter((b) => b.put_away_at);
   const office = isOffice();
-  const card = (b, kind) => `<div class="ocard kreg"><div class="ohead"><div><span class="chip kind reg">🔵 Regular</span> <b>${esc(b.dist || '')}</b> <span class="muted small">Bill ${esc(b.bill_no)} · ${esc(areaName(b.warehouse_id))}</span></div>
+  const showArea = isOffice() || myAreas().length > 1;
+  const card = (b, kind) => `<div class="ocard kreg"><div class="ohead"><div><span class="chip kind reg">🔵 Regular</span> <b>${esc(b.dist || '')}</b>${showArea ? ` <span class="chip small">🏷 ${esc(areaName(b.warehouse_id))}</span>` : ''} <span class="muted small">Bill ${esc(b.bill_no)} · ${esc(areaName(b.warehouse_id))}</span></div>
       <span class="chip">${dur(minsSince(kind === 'upload' ? b.received_at : b.upload_end))}</span></div>
       <div class="muted small" style="padding:0 12px">Received ${hm(b.received_at)} by ${esc(b.received_by || '')} · ${b.med_count || '?'} medicine(s)${b.amount ? ` · ₹${fmtNum(Math.round(b.amount))}` : ''}${b.delivery_by ? ` · ${esc(b.delivery_by)}` : ''}${b.orders ? ` · PO ${esc(b.orders)}` : ''}
         ${kind === 'putaway' ? ` · uploaded ${hm(b.upload_end)} by ${esc(b.upload_by || '')}` : ''}${b.photo_age > 300 ? ' · <span class="bad-text">⚠ old photo</span>' : ''}</div>
@@ -241,7 +242,7 @@ export async function stockList(el, area, reload, part, arrLines = []) {
       <div class="ofoot"><label class="btn primary wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="${x.distributor_id}" data-wh="${x.warehouse_id}" hidden></label></div></div>`).join('') || '<p class="empty">No open order waiting for delivery.</p>'}
     <div class="ocard"><div class="ohead"><b>Bill from another distributor</b></div>
       <div class="ofoot"><input id="sod" list="sodl" placeholder="Distributor name"><datalist id="sodl">${ops.distributors.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
-        ${office || !ops.me.area ? `<select id="sow">${ops.warehouses.map((w) => opt(w.id, w.name, area)).join('')}</select>` : ''}
+        ${isOffice() || !ops.me.area ? `<select id="sow">${ops.warehouses.map((w) => opt(w.id, w.name, area)).join('')}</select>` : myAreas().length > 1 && !area ? `<select id="sow"><option value="">Which area?</option>${myAreas().map((a) => opt(a, areaName(a), '')).join('')}</select>` : ''}
         <label class="btn wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="other" hidden></label></div></div>` : ''}
     ${P('put') ? `<h3 class="sub">Put away today (${done.length})</h3>
     ${done.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Distributor</th><th>Bill</th><th>Received</th><th>Upload</th><th>Put away</th></tr>
@@ -253,7 +254,7 @@ export async function stockList(el, area, reload, part, arrLines = []) {
     if (dist === 'other') {
       const n = ($('#sod', el).value || '').trim().toLowerCase(), dd = ops.distributors.find((x) => x.name.toLowerCase() === n);
       if (!dd) { inp.value = ''; return toast('Choose the distributor from the list first', 'error'); }
-      dist = dd.id; wh = $('#sow', el)?.value || ops.me.area || area;
+      dist = dd.id; wh = $('#sow', el) ? $('#sow', el).value : (area || ops.me.area);
     }
     if (!wh) { inp.value = ''; return toast('Choose the area', 'error'); }
     // same distributor also has an arrangement (customer) order to receive: make sure this bill is not for that
@@ -270,7 +271,7 @@ export async function stockList(el, area, reload, part, arrLines = []) {
 
 // warehouse: one card per distributor bill (= one placed order)
 async function billList(el, sel, mode, lines, reload) {
-  if (mode !== 'recv') await loadBills(isOffice() ? null : ops.me.area);
+  if (mode !== 'recv') await loadBills(isOffice() || myAreas().length > 1 ? null : ops.me.area);
   const pri = (l) => (whStep(l).key === 'carry' ? 2 : l.o_wh_handover_at ? 0 : 1);   // handed over first, still on the way last
   const bills = [...groupBy(sel, 'place_id').values()].sort((a, b) => pri(a[0]) - pri(b[0]) || (mode === 'recv' ? (Date.parse(firstSched(a) || '2999-01-01') - Date.parse(firstSched(b) || '2999-01-01')) : 0) || lateBy(b[0]) - lateBy(a[0]) || Date.parse(whStep(a[0]).from || 0) - Date.parse(whStep(b[0]).from || 0));
   el.innerHTML = bills.map((ls) => {
@@ -606,8 +607,23 @@ async function boysNow(box, reload) {
           ${r.callback_at ? `<div class="small bad-text">🔙 asked to come back by ${esc(r.callback_by || '')} ${hm(r.callback_at)}</div>` : ''}</td>
         <td>${r.carrying ? `${r.carrying} bill(s)${r.carry_from ? ` · since ${hm(r.carry_from)} <span class="${cbad ? 'chip bad small' : 'muted small'}">${dur(cm)}</span>` : ''}` : '—'}</td>
         <td class="num">${r.to_pick || 0}</td>
-        <td class="nowrap">${r.mobile ? `<a class="btn ghost small" href="${telLink(r.mobile)}">📞</a>` : ''}${r.carrying && !r.callback_at ? `<button class="btn small" data-cb="${r.id}">🔙 Ask to come back</button>` : ''}</td></tr>`; }).join('')}</table></div>`;
+        <td class="nowrap">${r.mobile ? `<a class="btn ghost small" href="${telLink(r.mobile)}">📞</a>` : ''}${r.carrying && !r.callback_at ? `<button class="btn small" data-cb="${r.id}">🔙 Ask to come back</button>` : ''}${r.to_pick ? ` <button class="btn small" data-mvb="${r.id}" data-n="${esc(r.name)}">↪ Give his ${r.to_pick} pickup(s) to…</button>` : ''}</td></tr>`; }).join('')}</table></div>`;
   $$('[data-cb]', box).forEach((b) => (b.onclick = async () => { try { await call('ops_pilot_callback', { p_user: b.dataset.cb }); toast('Sent — it shows on his phone'); reload(); } catch (e) { toast(e.message, 'error'); } }));
+  // he did not come / assigned by mistake: move all his not-picked pickups to another delivery boy (+ WhatsApp)
+  $$('[data-mvb]', box).forEach((b) => (b.onclick = () => {
+    const w = modal(`<h3>Give ${esc(b.dataset.n)}'s pickups to…</h3><p class="small">All pickups he has <b>not picked up yet</b> move to:</p>
+      <select id="mvt"><option value="">Choose delivery boy…</option>${pilotOpts(b.dataset.mvb)}</select>
+      <p class="muted small">Bills he has already picked: use "Hand over to…" or "Give to porter" in Carrying.</p>
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Move + WhatsApp</button></div>`);
+    w.onclick = async (ev) => {
+      const x = ev.target.closest('[data-x]')?.dataset.x;
+      if (ev.target === w || x === 'no') return w.remove();
+      if (x !== 'yes') return;
+      const to = $('#mvt', w).value; if (!to) return toast('Choose who gets them', 'error');
+      try { const r = await call('ops_move_all', { p_from: b.dataset.mvb, p_to: to }); w.remove(); toast(`${r.moved} pickup(s) moved`); reload(); if (r.orders?.length) notifyOrders(r.orders, { moved: true }); }
+      catch (e) { toast(e.message, 'error'); }
+    };
+  }));
 }
 
 // location check errors from the server → clear message for the delivery boy
@@ -714,21 +730,27 @@ function byDate(lines) {
 export async function drawStore(el) {
   const office = isOffice();
   if (role() === 'store' && !isOffice() && !ops.me.area) { el.innerHTML = '<div class="card note warn">Admin has not set your area yet. Ask Admin to choose your area in the Users screen.</div>'; return; }
-  const lines = await loadBoard(office ? storeArea : null, 0);
+  // a warehouse person with more than one area: switcher (one area / all my areas), remembered on this phone
+  const multi = !office && myAreas().length > 1;
+  if (multi && !drawStore.init) { drawStore.init = true; try { const v = localStorage.getItem(`opsArea:${ops.me.id}`); storeArea = v !== null && (v === '' || myAreas().map(String).includes(v)) ? v : String(myAreas()[0]); } catch { storeArea = String(myAreas()[0]); } }
+  if (multi && storeArea && !myAreas().map(String).includes(String(storeArea))) storeArea = String(myAreas()[0]);
+  const pick = office || multi;
+  const lines = await loadBoard(pick ? storeArea : null, 0);
   let sd = null;
-  try { sd = await call('stock_store', { p_wh: office && storeArea ? Number(storeArea) : null }); } catch { /* shown in tab */ }
+  try { sd = await call('stock_store', { p_wh: pick && storeArea ? Number(storeArea) : null }); } catch { /* shown in tab */ }
   const regN = (k) => (sd ? (k === 'recv' ? sd.expected.length : sd.bills.filter((b) => (k === 'bill' ? !b.upload_end : b.upload_end && !b.put_away_at)).length) : 0);
   const n = (k) => { const ls = lines.filter((l) => storeIn(l, k)); const a = ['recv', 'bill', 'put'].includes(k) ? new Set(ls.map((l) => l.place_id)).size : new Set(ls.map((l) => `${l.warehouse_id}|${l.order_no}`)).size;
     return a + (['recv', 'bill', 'put'].includes(k) ? regN(k) : 0); };
-  el.innerHTML = `<div class="ohdr"><h2>${office ? 'Store' : esc(areaName(ops.me.area))}</h2>
-      ${office ? `<select id="sa"><option value="">All areas</option>${ops.warehouses.map((w) => opt(w.id, w.name, storeArea)).join('')}</select>` : ''}
+  el.innerHTML = `<div class="ohdr"><h2>${office ? 'Store' : multi ? (storeArea ? esc(areaName(storeArea)) : 'All my areas') : esc(areaName(ops.me.area))}</h2>
+      ${office ? `<select id="sa"><option value="">All areas</option>${ops.warehouses.map((w) => opt(w.id, w.name, storeArea)).join('')}</select>`
+        : multi ? `<label class="small areasw">Area <select id="sa">${myAreas().map((a) => opt(a, areaName(a), storeArea)).join('')}${opt('', 'All my areas', storeArea)}</select></label>` : ''}
       <button class="btn ghost small" id="rf">Refresh</button></div>
     <div class="tabs2">${STORE_TABS.map(([k, l]) => `<button class="${storeTab === k ? 'on' : ''}" data-t="${k}">${l} <b>${n(k)}</b></button>`).join('')}</div>
     <div id="sl"></div>`;
   $('#rf', el).onclick = () => drawStore(el);
-  if ($('#sa', el)) $('#sa', el).onchange = (e) => { storeArea = e.target.value; drawStore(el); };
+  if ($('#sa', el)) $('#sa', el).onchange = (e) => { storeArea = e.target.value; if (multi) { try { localStorage.setItem(`opsArea:${ops.me.id}`, storeArea); } catch { /* ignore */ } } drawStore(el); };
   $$('.tabs2 button', el).forEach((b) => (b.onclick = () => { storeTab = b.dataset.t; drawStore(el); }));
-  const sl = $('#sl', el), area = office ? storeArea : ops.me.area, again = () => drawStore(el);
+  const sl = $('#sl', el), area = pick ? storeArea : ops.me.area, again = () => drawStore(el);
   const regular = async (box, part) => { try { await stockList(box, area, again, part, lines.filter((l) => storeIn(l, 'recv'))); } catch (e) { box.innerHTML = `<p class="note error">${esc(e.message)}</p>`; } };
   if (storeTab === 'recv') {
     const arrAll = lines.filter((l) => storeIn(l, 'recv')), arrN = new Set(arrAll.map((l) => l.place_id)).size;

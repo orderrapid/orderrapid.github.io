@@ -205,3 +205,7 @@ html,body{overflow-x:hidden}
 /* update 58: short received */
 .wrongl{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
 .wrongl .gotq{white-space:nowrap}
+
+/* update 59: area switcher */
+.areasw{display:inline-flex;align-items:center;gap:6px}
+.areasw select{min-width:150px}

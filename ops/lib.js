@@ -7,7 +7,8 @@ export const ops = { me: null, settings: {}, warehouses: [], distributors: [], p
 export async function bootstrap() {
   const b = await sb.rpc('ops_bootstrap').then(check);
   Object.assign(ops, b);
-  try { const j = await sb.rpc('ops_my_jobs').then(check); if (ops.me) ops.me.extra = j?.extra || []; } catch { if (ops.me) ops.me.extra = []; }
+  try { const j = await sb.rpc('ops_my_jobs').then(check); if (ops.me) { ops.me.extra = j?.extra || []; ops.me.areas = j?.areas || (ops.me.area ? [ops.me.area] : []); } }
+  catch { if (ops.me) { ops.me.extra = []; ops.me.areas = ops.me.area ? [ops.me.area] : []; } }
   return b;
 }
 
@@ -20,6 +21,8 @@ export const isBoss = () => ['admin', 'manager'].includes(role());
 export const areaName = (id) => ops.warehouses.find((w) => String(w.id) === String(id))?.name || '';
 export const distName = (id) => ops.distributors.find((d) => String(d.id) === String(id))?.name || '';
 export const pilotName = (id) => ops.pilots.find((p) => String(p.id) === String(id))?.name || '';
+// a warehouse person's areas (first = main)
+export const myAreas = () => (ops.me?.areas?.length ? ops.me.areas : ops.me?.area ? [ops.me.area] : []);
 export const target = (k) => Number(ops.settings?.targets?.[k] ?? ({ pilot_wait: 20, carry_max: 120 }[k] ?? 60));
 
 // what each step waits for (ops_lines.stage)
