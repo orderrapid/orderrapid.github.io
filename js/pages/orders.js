@@ -98,7 +98,7 @@ export default {
       }
       // when this sheet was read (database clock): Place order checks nobody ordered the same medicines since
       const since = await sb.rpc('server_now').then(check).catch(() => null);
-      const [sheet, up, fl, sl, al, dc, na] = await Promise.all([
+      const [sheet, up, fl, sl, al, dc, na, oo] = await Promise.all([
         sb.rpc('order_sheet', { p_warehouse_id: Number(wh) }).then(check),
         sb.from('stock_uploads').select('created_at, file_name').eq('warehouse_id', Number(wh))
           .order('created_at', { ascending: false }).limit(1).then(check),
@@ -107,6 +107,7 @@ export default {
         sb.rpc('admin_order_open', { p_warehouse_id: Number(wh) }).then(check).catch(() => []),
         sb.rpc('dup_candidates', { p_warehouse_id: Number(wh) }).then(check).catch(() => ({})),
         sb.rpc('not_arrived', { p_warehouse_id: Number(wh) }).then(check).catch(() => null),   // also settles arrivals from purchases
+        sb.rpc('on_order', { p_warehouse_id: Number(wh) }).then(check).catch(() => []),        // for Admin lines not in the stock file
       ]);
       if (seq !== loadSeq) return;
       sheetSince = since;
@@ -141,6 +142,7 @@ export default {
       });
       // Admin's order sheet: its qty replaces the app's; medicines not in the stock file are added
       const byId = new Map(rows.map((r) => [r.item_id, r]));
+      const ooOf = new Map((oo || []).map((x) => [x.item_id, x]));
       for (const a of adminLines) {
         let r = byId.get(a.item_id);
         const sh = a.sheet || {}, n = (v) => (v === null || v === undefined ? null : Number(v));
@@ -152,7 +154,10 @@ export default {
             min_stock: a.min_stock ?? n(sh.min) ?? 0, max_stock: a.max_stock ?? n(sh.max) ?? 0,
             per_day: a.per_day ?? (n(sh.s30) != null ? n(sh.s30) / 30 : null),
             qty_7: a.qty_7 ?? n(sh.s7), qty_30: a.qty_30 ?? n(sh.s30), qty_60: a.qty_60, qty_90: a.qty_90, last_sold: a.last_sold,
-            counted: strips, recv: 0, closing: strips, open: 0, adminOnly: true, suggested: 0,
+            counted: strips, recv: 0, closing: strips, open: Number(ooOf.get(a.item_id)?.open_qty || 0), adminOnly: true, suggested: 0,
+            today_qty: ooOf.get(a.item_id)?.today_qty, orderedToday: Number(ooOf.get(a.item_id)?.today_qty || 0) > 0,
+            last_order_at: ooOf.get(a.item_id)?.last_at, last_order_by: ooOf.get(a.item_id)?.last_by, last_order_distributor: ooOf.get(a.item_id)?.last_distributor,
+            last_order_no: ooOf.get(a.item_id)?.last_order_no, last_received: ooOf.get(a.item_id)?.last_received,
             stockFromSheet: a.strips == null && sh.closing != null,
             bns: flags.flags.get(a.item_id) || null, short: shortOf.get(a.item_id) || null, blocked: flags.blocks.get(a.item_id) || null };
           rows.push(r); byId.set(a.item_id, r);
@@ -210,10 +215,16 @@ export default {
         .sort((a, b) => reasonOrder(a) - reasonOrder(b) || a.name.localeCompare(b.name)),
     };
 
+    // ordered on an earlier day and not received yet (only for Admin sheet lines — app suggestions already subtract it)
+    const onOrderOld = (r) => !!r.admin && !r.orderedToday && Number(r.open || 0) > 0 && r.last_order_at && Date.parse(r.last_order_at) < Date.parse(`${todayISO()}T00:00:00+05:30`);
+    const dayWord = (t) => { const d = Math.round((Date.parse(`${todayISO()}T00:00:00+05:30`) - Date.parse(`${new Date(Date.parse(t) + 330 * 60000).toISOString().slice(0, 10)}T00:00:00+05:30`)) / 864e5);
+      return d === 1 ? 'yesterday' : `${d} days ago (${fmtDate(t)})`; };
     const grpCell = (r) => `${esc(r.grp)}${r.growing ? '<div><span class="pill done">Growing</span></div>' : ''}${r.chronic
       ? `<div><span class="pill chronic" title="Marked Chronic in the item master">${r.grp === 'New' && Number(r.total_bills || 0) < 2 ? 'Chronic – stocked after 1st sale' : 'Chronic'}</span></div>` : ''}`;
     const todayNote = (r) => r.bounced
       ? `<div class="bounce-note">Bounced by ${esc(r.bounce_dist || 'distributor')}${r.bounce_at ? ` (${fmtDateTime(r.bounce_at)})` : ''} – ${fmtNum(r.bounce_qty, 2)} strips not supplied. Order from another distributor.</div>`
+      : onOrderOld(r)
+      ? `<div class="onorder-note">🟠 <b>Ordered ${dayWord(r.last_order_at)} ${fmtDateTime(r.last_order_at).split(', ')[1] || ''} — ${fmtNum(r.open, 2)} strips</b>${r.last_order_by ? ` · ${esc(r.last_order_by)}` : ''}${r.last_order_distributor ? ` · ${esc(r.last_order_distributor)}` : ''}${r.last_order_no ? ` · ${esc(r.last_order_no)}` : ''} · <b>not received yet</b></div>`
       : r.orderedToday
       ? `<div class="today-note">Ordered today ${fmtDateTime(r.last_order_at).split(', ')[1] || ''} – ${fmtNum(r.today_qty, 2)} strips${r.last_order_by ? ` (${esc(r.last_order_by)})` : ''}${r.last_order_distributor ? `, ${esc(r.last_order_distributor)}` : ''}${r.last_order_no ? ` · ${esc(r.last_order_no)}` : ''} · ${r.last_received ? 'received' : 'on order'}</div>` : '';
     const flagNote = (r) => (r.blocked
@@ -309,9 +320,12 @@ export default {
       // Admin sheets with open lines (newest first) for the Sheet filter
       const sheets = [...new Map(all1.filter((r) => r.admin?.upload_id).map((r) => [r.admin.upload_id, { id: r.admin.upload_id, no: r.admin.sheet_no, at: r.admin.at }])).values()]
         .map((x) => ({ ...x, n: all1.filter((r) => r.admin?.upload_id === x.id).length })).sort((a, b) => String(b.at).localeCompare(String(a.at)));
-      if (sheetFilter && sheetFilter !== 'app' && !sheets.some((x) => String(x.id) === sheetFilter)) sheetFilter = '';
+      const onOrdN = all1.filter((r) => onOrderOld(r)).length;
+      if (sheetFilter && !['app', 'onorder'].includes(sheetFilter) && !sheets.some((x) => String(x.id) === sheetFilter)) sheetFilter = '';
+      if (sheetFilter === 'onorder' && !onOrdN) sheetFilter = '';
       const all = all1.filter((r) => (!tagFilter || r.tag === tagFilter) && (!srcFilter || (srcFilter === 'admin') === !!r.admin)
-        && (!sheetFilter || (sheetFilter === 'app' ? !r.admin : String(r.admin?.upload_id) === sheetFilter)));
+        && (!sheetFilter || (sheetFilter === 'app' ? !r.admin : sheetFilter === 'onorder' ? onOrderOld(r) : String(r.admin?.upload_id) === sheetFilter)));
+      const onOrdHere = sheetFilter === 'onorder' ? 0 : all.filter((r) => onOrderOld(r)).length;
       // default distributor = Admin's suggestion, else the one last used, but never the one that just bounced it
       const distOf = (r) => distChoice.has(r.item_id) ? distChoice.get(r.item_id)
         : r.admin?.distributor_id ? r.admin.distributor_id
@@ -349,6 +363,7 @@ export default {
             ${optsFor(k).map((v) => `<option ${attr[k] === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`).join('')}
           ${sheets.length ? `<select id="sheetF" class="${sheetFilter ? 'set' : ''}" title="Order from one Admin sheet">
             <option value="">All sheets</option><option value="app" ${sheetFilter === 'app' ? 'selected' : ''}>App suggestions only</option>
+            ${onOrdN ? `<option value="onorder" ${sheetFilter === 'onorder' ? 'selected' : ''}>🟠 Already on order (${fmtNum(onOrdN)})</option>` : ''}
             ${sheets.map((x) => `<option value="${x.id}" ${sheetFilter === String(x.id) ? 'selected' : ''}>${esc(x.no || 'Sheet')} · ${fmtDateTime(x.at)} · ${fmtNum(x.n)} left</option>`).join('')}</select>` : ''}
           <select id="distF" class="${distFilter ? 'set' : ''}" title="Show only the medicines set to this distributor (Admin's suggestion or the one chosen on the line)">
             <option value="">All distributors (${fmtNum(inGrp.length)})</option>
@@ -366,6 +381,7 @@ export default {
             <select id="callVia"><option value="">via…</option>${[['call', 'Call'], ['pharmarack', 'Pharmarack'], ['excel', 'Excel sheet shared'], ['software', 'Distributor software'], ['other', 'Other']].map(([v, l]) => `<option value="${v}" ${callingVia === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
             <span class="muted small">then type the qty he gives</span></span>` : ''}
         </div>
+        ${onOrdHere ? `<div class="note warn onorder-bar">🟠 <b>${fmtNum(onOrdHere)}</b> Admin line(s) here were <b>ordered on an earlier day and not received yet</b> — check the orange note before ordering again. <a href="#" id="onoShow">Show them</a></div>` : ''}
         ${leftOut.length ? `<details class="note"><summary><b>${leftOut.length}</b> medicine(s) were ordered earlier today and are already covered — not suggested again</summary>
           <table class="tbl compact">${leftOut.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.pack_size)}</td><td>${todayNote(r)}</td></tr>`).join('')}</table></details>` : ''}
         <div class="scroll"><table class="tbl order" id="t"></table></div>
@@ -479,6 +495,7 @@ export default {
       if ($('#clrA', view)) $('#clrA', view).onclick = () => { Object.keys(attr).forEach((k) => (attr[k] = '')); distFilter = ''; drawOrder(view); };
       $('#distF', view).onchange = (e) => { distFilter = e.target.value; drawOrder(view); };
       if ($('#sheetF', view)) $('#sheetF', view).onchange = (e) => { sheetFilter = e.target.value; drawOrder(view); };
+      if ($('#onoShow', view)) $('#onoShow', view).onclick = (e) => { e.preventDefault(); sheetFilter = 'onorder'; drawOrder(view); };
       $$('#tagf .chip[data-tag]', view).forEach((b) => (b.onclick = () => { tagFilter = b.dataset.tag; drawOrder(view); }));
       $$('#tagf .chip[data-src]', view).forEach((b) => (b.onclick = () => { srcFilter = srcFilter === b.dataset.src ? '' : b.dataset.src; drawOrder(view); }));
       if ($('#aoUp', view)) $('#aoUp', view).onclick = () => uploadAdminSheet();
@@ -590,7 +607,7 @@ export default {
             const noWhy = diff.filter((r) => lessOf(r) && !lessWhy.get(r.item_id));
             if (noWhy.length) return toast(`Less than needed: choose "We need only…" or "distributor has only…" for ${noWhy.slice(0, 3).map((r) => r.name).join(', ')}${noWhy.length > 3 ? '…' : ''}`, 'error');
           }
-          const again = c.filter((r) => r.orderedToday);
+          const again = c.filter((r) => r.orderedToday), againOld = c.filter((r) => onOrderOld(r));
           // expected delivery (Same day / Next day, compulsory) and who brings it, per distributor
           let pilots = [];
           try { pilots = (await sb.rpc('ops_pilots').then(check)) || []; } catch { pilots = []; }
@@ -632,6 +649,8 @@ export default {
                    <p class="muted small">Choose when the distributor will deliver (Same day = by 9 pm), who brings it, and how each order is placed.</p>
                    ${again.length ? `<div class="note warn"><b>${again.length}</b> of these were already ordered today:
                      ${again.slice(0, 8).map((r) => esc(r.name)).join(', ')}${again.length > 8 ? '…' : ''}. Order them again?</div>` : ''}
+                   ${againOld.length ? `<div class="note warn">⚠ <b>${againOld.length}</b> already ordered on an earlier day and <b>not received yet</b>:
+                     ${againOld.slice(0, 8).map((r) => `${esc(r.name)} (${fmtNum(r.open, 2)} on order${r.last_order_distributor ? `, ${esc(r.last_order_distributor)}` : ''})`).join(', ')}${againOld.length > 8 ? '…' : ''}. Order more?</div>` : ''}
                    <p class="muted small">Saved with your name and the time, so a later order today won't suggest the same medicines again.</p>`,
             ok: 'Place orders',
           });
@@ -927,6 +946,7 @@ export default {
           <label class="small">From <input type="date" id="hf" value="${H.from}"></label>
           <label class="small">To <input type="date" id="ht" value="${H.to}"></label>
           <button class="btn ghost small" id="brep">Bounce report</button>
+          <button class="btn ghost small" id="hxl">Download Excel</button>
         </div>
         <p class="muted small">Orders count as "on order" for ${cfg.order_open_days || 2} day(s), or until received.</p>
         <div id="hl"></div><div id="lines"></div>`;
@@ -973,6 +993,23 @@ export default {
       $('#hf', view).onchange = (e) => { H.from = e.target.value || isoDaysAgo(14); reload(); };
       $('#ht', view).onchange = (e) => { H.to = e.target.value || todayISO(); reload(); };
       $('#brep', view).onclick = () => bounceReport();
+      // every order shown (with the filters) + every medicine line
+      $('#hxl', view).onclick = () => {
+        const list = shown(); if (!list.length) return toast('No orders to download', 'error');
+        const st = (o) => (o.cancelled_at ? 'Cancelled' : o.received_at ? 'Received' : 'On order');
+        const oById = new Map(list.map((o) => [o.id, o]));
+        downloadExcel(`Orders placed ${warehouseName(whSel.value)} ${H.from} to ${H.to}.xlsx`, {
+          Orders: list.map((o) => ({ 'PO No.': o.order_no || '', Placed: fmtDateTime(o.placed_at), By: nameOf(o), Distributor: dn[o.distributor_id] || '',
+            'How placed': o.method ? methodLabel(o) : '', Medicines: Number(o.lines) || 0, Strips: Number(o.total_qty) || 0, 'Same / next day': o.eta === 'same' ? 'Same day' : o.eta === 'next' ? 'Next day' : '',
+            Expected: o.expected_at ? fmtDateTime(o.expected_at) : '', Status: st(o), Received: o.received_at ? fmtDateTime(o.received_at) : '', Arrived: o.arrived_at ? fmtDateTime(o.arrived_at) : '',
+            Invoice: o.invoice_no || '', Challan: o.challan_no || '', 'Sheet no': o.sheet_nos || '', Note: o.note || '' })),
+          Medicines: lines.filter((l) => oById.has(l.order_id)).map((l) => { const o = oById.get(l.order_id);
+            return { 'PO No.': o.order_no || '', Placed: fmtDateTime(o.placed_at), By: nameOf(o), Distributor: dn[o.distributor_id] || '', Medicine: l.name, Pack: l.pack_size,
+              'Needed (suggested)': l.suggested_qty == null ? '' : Number(l.suggested_qty), Ordered: Number(l.qty), 'Less — why': l.less_reason === 'dist_short' ? 'Distributor had less' : l.less_reason === 'need_less' ? 'Need only this' : '',
+              Supplied: l.supplied_qty == null ? '' : Number(l.supplied_qty), Bounced: l.bounced ? 'Yes' : '', Arrived: l.arrived_qty == null ? '' : Number(l.arrived_qty),
+              'Arrived at': l.arrived_at ? fmtDateTime(l.arrived_at) : '', 'Sheet no': l.sheet_no || '', Status: st(o) }; }),
+        });
+      };
 
       const orderOf = (b) => orders.find((x) => String(x.id) === b.closest('tr').dataset.id);
       function wire() {
@@ -1103,7 +1140,7 @@ export default {
     async function fetchLines(ids) {
       const out = [];
       for (let i = 0; i < ids.length; i += 150) {
-        const part = await sb.from('order_lines').select('order_id, item_id, qty, suggested_qty, supplied_qty, bounced, arrived_qty, arrived_at, recv_at, other_dist_id, auto').in('order_id', ids.slice(i, i + 150)).then(check);
+        const part = await sb.from('order_lines').select('order_id, item_id, qty, suggested_qty, supplied_qty, bounced, arrived_qty, arrived_at, recv_at, other_dist_id, auto, sheet_no, less_reason').in('order_id', ids.slice(i, i + 150)).then(check);
         out.push(...part);
       }
       const itemIds = [...new Set(out.map((l) => l.item_id))];
