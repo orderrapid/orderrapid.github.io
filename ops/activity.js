@@ -50,6 +50,7 @@ function boys(box, data) {
       if (p.picked_at && p.picked_by === name) ev.push({ at: p.picked_at, kind: 'pick', p });
       (p.log || []).filter((g) => g.action === 'handed over' && (g.from === name || g.to === name))
         .forEach((g) => ev.push({ at: g.at, kind: g.from === name ? 'gave' : 'took', p, other: g.from === name ? g.to : g.from }));
+      (p.log || []).filter((g) => g.action === 'given to porter' && g.from === name).forEach((g) => ev.push({ at: g.at, kind: 'por', p, other: g.to, note: g.note }));
       (p.log || []).filter((g) => g.action === 'warehouse: not received' && g.from === name).forEach((g) => ev.push({ at: g.at, kind: 'nr', p, other: g.to, note: g.note }));
     });
     (data.status || []).filter((g) => g.who === name).forEach((g) => ev.push({ at: g.at, kind: 'st', g }));
@@ -69,6 +70,7 @@ function boys(box, data) {
           free: '', callback: `🔙 Office (${esc(e.g.note || '')}) asked to come back` }[e.g.state];
         return t ? `<div class="astop"><span class="jt">${hm(e.at)}</span><span class="${e.g.state === 'callback' || (e.g.state === 'wait' && m > target('pilot_wait')) ? 'bad-text' : 'muted'}">${t}</span></div>` : '';
       }
+      if (e.kind === 'por') return `<div class="astop"><span class="jt">${hm(e.at)}</span><span>🚚 <b>Gave ${esc(e.p.arr_no || '')} to porter ${esc(e.other || '')}</b> <span class="muted small">${esc(e.note || '')}</span></span></div>`;
       if (e.kind === 'nr') return `<div class="astop"><span class="jt">${hm(e.at)}</span><span class="bad-text">❌ <b>Warehouse (${esc(e.other || '')}) said NOT received</b> ${esc(e.p.arr_no || '')}${e.note ? ` — ${esc(e.note)}` : ''}</span></div>`;
       if (e.kind === 'gave' || e.kind === 'took') return `<div class="astop"><span class="jt">${hm(e.at)}</span><span>🤝 <b>${e.kind === 'gave' ? `Gave ${esc(e.p.arr_no || '')} to ${esc(e.other || '')}` : `Took ${esc(e.p.arr_no || '')} from ${esc(e.other || '')}`}</b> <span class="muted small">${esc(e.p.dist || '')}</span></span></div>`;
       if (prev && e.kind !== 'pick') {
@@ -97,7 +99,7 @@ function boys(box, data) {
     // km: from stamp to stamp in time order (reached → picked if no reached → warehouse)
     const pts = []; let noLoc = 0;
     ev.forEach((e) => { const loc = e.kind === 'reach' ? (e.p.reached_loc?.lat ? e.p.reached_loc : e.p.picked_loc) : e.kind === 'pick' ? (e.p.reached_at && e.p.reached_by === name ? null : e.p.picked_loc) : e.kind === 'wh' ? e.ps[0].wh_handover_loc : null;
-      if (e.kind === 'gave' || e.kind === 'took' || e.kind === 'nr' || e.kind === 'st' || (e.kind === 'pick' && e.p.reached_at && e.p.reached_by === name)) return;
+      if (e.kind === 'gave' || e.kind === 'took' || e.kind === 'nr' || e.kind === 'st' || e.kind === 'por' || (e.kind === 'pick' && e.p.reached_at && e.p.reached_by === name)) return;
       if (loc?.lat) pts.push(loc); else noLoc++; });
     let km = 0; for (let i = 1; i < pts.length; i++) km += kmBetween(pts[i - 1], pts[i]);
     kmOf.set(name, { km, stops: pts.length, noLoc });

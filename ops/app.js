@@ -164,6 +164,10 @@ async function checkAlerts() {
     // carrying medicines too long (not handed to the warehouse)
     let boys = []; try { boys = (await call('ops_pilot_board')) || []; } catch { boys = []; }
     const longC = boys.filter((r) => r.carry_from && minsSince(r.carry_from) > target('carry_max'));
+    const porterLate = byPlace((l) => l.status === 'open' && l.stage === 6 && l.pk_porter_at && !l.o_wh_received_at && !l.o_wh_handover_at && minsSince(l.pk_porter_at) > target('carry_max'));
+    if (porterLate.size) parts.push(`<div class="gbalert amber"><b>🚚 With porter for more than ${dur(target('carry_max'))}</b>
+      ${[...porterLate.values()].map((g) => { const l = g[0]; return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(areaName(l.warehouse_id))} · porter <b>${esc(l.porter || '')}</b> since ${hm(l.pk_porter_at)} (${dur(minsSince(l.pk_porter_at))}) — not received
+        <span class="gbbtns">${l.pk_porter_phone ? `<a class="btn small" href="tel:${esc(l.pk_porter_phone)}">📞 Call porter</a>` : ''}<button class="btn small" data-oa="${l.place_id}" data-arr="${esc(l.arr_no || '')}">↩ Order again</button></span></div>`; }).join('')}</div>`);
     if (longC.length) parts.push(`<div class="gbalert amber"><b>🛵 Carrying medicines for more than ${dur(target('carry_max'))}</b>
       ${longC.map((r) => `<div class="gbrow"><b>${esc(r.name)}</b> · ${r.carrying} bill(s) since ${hm(r.carry_from)} (${dur(minsSince(r.carry_from))}) — not handed to the warehouse${r.callback_at ? ` · asked to come back ${hm(r.callback_at)}` : ''}
         <span class="gbbtns">${r.mobile ? `<a class="btn small" href="tel:${esc(String(r.mobile).replace(/\D/g, '').slice(-10))}">📞 Call</a>` : ''}${r.callback_at ? '' : `<button class="btn small" data-cbk="${r.id}">🔙 Ask to come back</button>`}</span></div>`).join('')}</div>`);

@@ -195,3 +195,9 @@ html,body{overflow-x:hidden}
 /* update 56: what next / delivery boys now */
 .check.wn{display:flex;align-items:center;gap:6px;padding:8px 4px;border-bottom:1px solid #eee;font-weight:normal}
 .pstat .row{margin-top:6px;gap:6px;flex-wrap:wrap}
+
+/* update 57: carried bills per warehouse, porter */
+.whgrp{border-top:1px dashed #ddd;padding:6px 0}
+.whgrp:first-of-type{border-top:0}
+.whhead{padding:2px 12px;font-size:14px}
+.whgrp .row{padding:4px 12px}

@@ -276,11 +276,12 @@ async function billList(el, sel, mode, lines, reload) {
   el.innerHTML = bills.map((ls) => {
     const l0 = ls[0], st = whStep(l0);
     const from = l0.delivery === 'direct' ? '<span class="chip">Distributor direct</span>'
+      : st.key === 'carry' && l0.pk_porter_at ? `🚚 Coming by porter <b>${esc(l0.porter || '')}</b> <a href="${telLink(l0.pk_porter_phone)}">${esc(l0.pk_porter_phone || '')}</a>${l0.pk_porter_booking ? ` · booking ${esc(l0.pk_porter_booking)}` : ''} · given by ${esc(l0.pk_porter_by || '')} ${hm(l0.pk_porter_at)}`
       : st.key === 'carry' ? `On the way with <b>${esc(l0.carrier_name || l0.pilot_name || l0.porter || '')}</b> (picked ${hm(l0.pk_picked_at)})`
       : `Brought by <b>${esc(l0.o_wh_handover_by || l0.carrier_name || l0.porter || '')}</b>${l0.pk_picked_by && l0.pk_picked_by !== (l0.o_wh_handover_by || l0.carrier_name) ? ` (picked by ${esc(l0.pk_picked_by)})` : ''}${l0.o_wh_handover_at ? ` · handed ${hm(l0.o_wh_handover_at)}` : ''}`;
     const got = (l) => (l.pickup_short ? ` <span class="chip warn small">got ${fmtNum(l.picked_qty)} of ${fmtNum(Number(l.qty) + Number(l.pickup_short))}</span>` : '');
     let foot = '';
-    if (mode === 'recv') foot = `${notRecvNote(l0)}<label class="btn primary wide cam">📷 Receive — take photo of the bill<input type="file" accept="image/*" capture="environment" data-rcv="${l0.place_id}" hidden></label>${l0.o_wh_handover_at && l0.delivery !== 'direct' ? `<button class="btn wide nrbtn" data-nr="${l0.place_id}">❌ Not received</button>` : ''}`;
+    if (mode === 'recv') foot = `${notRecvNote(l0)}<label class="btn primary wide cam">📷 Receive — take photo of the bill<input type="file" accept="image/*" capture="environment" data-rcv="${l0.place_id}" hidden></label>${(l0.o_wh_handover_at || l0.pk_porter_at) && l0.delivery !== 'direct' ? `<button class="btn wide nrbtn" data-nr="${l0.place_id}">❌ Not received</button>` : ''}`;
     const wb = WB.find((b) => String(b.ops_order_id) === String(l0.place_id));
     if (mode === 'bill') foot = `<div class="muted small">Received ${hm(l0.o_wh_received_at)} by ${esc(l0.o_wh_received_by || '')}${wb ? ` · ${wb.med_count || '?'} medicine(s)${wb.amount ? ` · ₹${fmtNum(Math.round(wb.amount))}` : ''}` : ''} ${l0.o_wh_bill_path ? `· <a href="#" data-ph="${esc(l0.o_wh_bill_path)}">see bill photo</a>` : ''}</div>${taskBtns(wb, 'upload')}`;
     if (mode === 'put') foot = `<div class="muted small">Bill uploaded ${hm(l0.o_bill_entered_at)}</div>${taskBtns(wb, 'putaway')}`;
@@ -293,7 +294,7 @@ async function billList(el, sel, mode, lines, reload) {
   $$('[data-nr]', el).forEach((b) => (b.onclick = () => {
     const l0 = byPlace(b.dataset.nr)[0] || {};
     const w = modal(`<h3>❌ Not received — ${esc(l0.arr_no || '')}</h3>
-      <p class="small">${esc(l0.o_wh_handover_by || 'The delivery boy')} tapped "Handed to warehouse" at ${hm(l0.o_wh_handover_at)}. What happened?</p>
+      <p class="small">${l0.pk_porter_at && !l0.o_wh_handover_at ? `Given to porter ${esc(l0.porter || '')} at ${hm(l0.pk_porter_at)}.` : `${esc(l0.o_wh_handover_by || 'The delivery boy')} tapped "Handed to warehouse" at ${hm(l0.o_wh_handover_at)}.`} What happened?</p>
       ${['Nothing came', 'Bag came without bill', 'Wrong bag / other area', 'Other'].map((r, i) => `<label class="check"><input type="radio" name="nrr" value="${r}" ${i ? '' : 'checked'}> ${r}</label>`).join('')}
       <label class="field"><span>Note</span><input id="nrn" placeholder="e.g. he left the bag at the shop counter"></label>
       <p class="muted small">It goes back to the delivery boy, and the purchase team is told at once.</p>
@@ -443,24 +444,55 @@ function carryList(el, lines, reload, { office = false } = {}) {
   if (!sel.length) { el.innerHTML = `<p class="muted small">${office ? 'Nobody is carrying medicines right now.' : 'You are not carrying anything.'}</p>`; return; }
   const groups = groupBy(sel, 'pickup_id');
   const byCarrier = groupBy([...groups.values()].map((ls) => ls[0]), 'carrier_id');
-  el.innerHTML = [...byCarrier.entries()].map(([cid, firsts]) => `<div class="ocard carry">
-      ${office ? `<div class="ohead"><b>${esc(firsts[0].carrier_name || '')}</b><span class="muted small">carrying ${firsts.length} pickup(s)</span></div>` : ''}
-      ${firsts.map((l0) => `<label class="oline"><input type="checkbox" class="hc" value="${l0.pickup_id}" ${l0.handover_to || l0.o_wh_handover_at ? 'disabled' : 'checked'}>
+  const billRow = (l0) => `<label class="oline"><input type="checkbox" class="hc" value="${l0.pickup_id}" ${l0.handover_to || l0.o_wh_handover_at ? 'disabled' : 'checked'}>
         <div class="oname"><b>${esc(l0.arr_no || '')}</b> <span class="muted small">${esc(l0.dist_name || '')} · ${groups.get(l0.pickup_id).length} med(s) · picked ${hm(l0.pk_picked_at)}${l0.pk_picked_by && l0.pk_picked_by !== l0.carrier_name ? ` by ${esc(l0.pk_picked_by)}` : ''}</span>
           ${l0.handover_to ? `<div class="chip warn small">Waiting for ${esc(l0.handover_name)} to accept</div> <button class="btn ghost small" data-hx="${l0.pickup_id}">Cancel</button>` : ''}
           ${l0.handover_refused ? `<div class="chip bad small">${esc(l0.handover_refused)}</div>` : ''}
           ${l0.o_wh_handover_at ? `<div class="chip ok small">Given to warehouse ${hm(l0.o_wh_handover_at)} — waiting for them to tap Received</div>` : ''}
-          ${notRecvNote(l0)}${notRecvNote(l0) && !office ? '<div class="small bad-text">Hand it over again, or call the office.</div>' : ''}</div></label>`).join('')}
-      <div class="ofoot row wrap"><button class="btn primary" data-wh="${cid}">🏬 Handed to warehouse</button>
-        <select class="hto"><option value="">Hand over to…</option>${pilotOpts(cid)}</select>
-        <button class="btn" data-ho="${cid}">🤝 Hand over ticked</button></div></div>`).join('');
+          ${notRecvNote(l0)}${notRecvNote(l0) && !office ? '<div class="small bad-text">Hand it over again, or call the office.</div>' : ''}</div></label>`;
+  // bills grouped by the warehouse they belong to — one "Handed to <warehouse>" button each
+  el.innerHTML = [...byCarrier.entries()].map(([cid, firsts]) => `<div class="ocard carry">
+      ${office ? `<div class="ohead"><b>${esc(firsts[0].carrier_name || '')}</b><span class="muted small">carrying ${firsts.length} pickup(s)</span></div>` : ''}
+      ${[...groupBy(firsts, 'warehouse_id').entries()].map(([wh, fs]) => `<div class="whgrp"><div class="whhead">🏬 <b>${esc(areaName(wh))} warehouse</b> <span class="muted small">${fs.length} bill(s)</span></div>
+        ${fs.map(billRow).join('')}
+        <div class="row"><button class="btn primary small" data-wh="${cid}" data-whw="${wh}">🏬 Handed to ${esc(areaName(wh))} warehouse</button></div></div>`).join('')}
+      <div class="ofoot row wrap"><select class="hto"><option value="">Hand over to…</option>${pilotOpts(cid)}</select>
+        <button class="btn" data-ho="${cid}">🤝 Hand over ticked</button>
+        <button class="btn" data-po="${cid}">🚚 Give ticked to porter</button></div></div>`).join('');
   $$('[data-wh]', el).forEach((b) => (b.onclick = async () => {
-    const ids = $$('.hc:checked', b.closest('.ocard')).map((c) => Number(c.value));
-    if (!ids.length) return toast('Tick the pickups you gave to the warehouse', 'error');
+    const ids = $$('.hc:checked', b.closest('.whgrp') || b.closest('.ocard')).map((c) => Number(c.value));
+    if (!ids.length) return toast('Tick the bills you gave to this warehouse', 'error');
     b.disabled = true; b.textContent = 'Saving…';
     try { await call('ops_wh_handover', { p_pickups: ids, p_loc: await getLoc() }); toast('Saved — the warehouse must tap Received');
       if (!office) { try { await call('ops_pilot_set', { p_state: 'free', p_pickup: null, p_loc: null }); } catch { /* not a delivery boy */ } } reload(); }
     catch (e) { geoFail(e); b.disabled = false; b.textContent = '🏬 Handed to warehouse'; }
+  }));
+  $$('[data-po]', el).forEach((b) => (b.onclick = () => {
+    const ids = $$('.hc:checked', b.closest('.ocard')).map((c) => Number(c.value));
+    if (!ids.length) return toast('Tick the bills to give to the porter', 'error');
+    const w = modal(`<h3>🚚 Give ${ids.length} bill(s) to porter</h3>
+      <label class="field"><span>Porter's name</span><input id="pn1" placeholder="e.g. Ramesh"></label>
+      <label class="field"><span>Porter's phone</span><input id="pp1" inputmode="tel" placeholder="10-digit mobile"></label>
+      <label class="field"><span>Booking no (Porter / Rapido app, if any)</span><input id="pb1"></label>
+      <label class="field"><span>Photo of the hand-over (optional)</span><input type="file" id="pf1" accept="image/*" capture="environment"></label>
+      <p class="muted small">The bills leave your list. The warehouse sees "Coming by porter" and receives them.</p>
+      <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Give to porter</button></div>`);
+    w.onclick = async (ev) => {
+      const x = ev.target.closest('[data-x]')?.dataset.x;
+      if (ev.target === w || x === 'no') return w.remove();
+      if (x !== 'yes') return;
+      const name = $('#pn1', w).value.trim(), ph = $('#pp1', w).value.replace(/\D/g, '');
+      if (!name) return toast("Write the porter's name", 'error');
+      if (ph.length < 10) return toast("Write the porter's 10-digit phone", 'error');
+      const btn = ev.target; btn.disabled = true; btn.textContent = 'Saving…';
+      try {
+        const f = $('#pf1', w).files[0], photo = f ? await uploadImage(f, 'bills') : null;
+        const n = await call('ops_give_to_porter', { p_pickups: ids, p_name: name, p_phone: ph, p_booking: $('#pb1', w).value, p_photo: photo });
+        w.remove(); toast(`${n} bill(s) given to porter ${name}`);
+        if (!office) { try { await call('ops_pilot_set', { p_state: 'free', p_pickup: null, p_loc: null }); } catch { /* ignore */ } }
+        reload();
+      } catch (err) { toast(err.message, 'error'); btn.disabled = false; btn.textContent = 'Give to porter'; }
+    };
   }));
   $$('[data-ho]', el).forEach((b) => (b.onclick = async () => {
     const card = b.closest('.ocard'), to = $('.hto', card).value;
@@ -526,12 +558,14 @@ export async function whatNext(reload, loc0 = null) {
   try { [next, me] = await Promise.all([call('ops_my_next', { p_loc: loc }), call('ops_pilot_board').then((r) => (r || [])[0] || {})]); } catch { /* still offer warehouse / wait */ }
   const w = modal(`<h3>What next?</h3>
     ${(next || []).map((x, i) => `<label class="check wn"><input type="radio" name="wn" value="next:${x.pickup_id}" ${i ? '' : 'checked'}> → <b>${esc(x.dist_name || '')}</b>${x.dist_m != null ? ` <span class="chip small">${kmTxt(x.dist_m)}</span>` : ''} <span class="muted small">${esc(x.arr_no || '')} · ${x.meds} med(s)</span></label>`).join('')}
-    <label class="check wn"><input type="radio" name="wn" value="warehouse" ${(next || []).length ? '' : 'checked'}> 🏬 <b>Go to warehouse</b>${me.carrying ? ` <span class="muted small">carrying ${me.carrying} bill(s)</span>` : ''}</label>
+    <label class="check wn"><input type="radio" name="wn" value="warehouse" ${(next || []).length ? '' : 'checked'}> 🏬 <b>Go to warehouse</b>${(me.carry_wh || []).length ? ` <span class="muted small">${me.carry_wh.map((x) => `${esc(areaName(x.wh))} (${x.n})`).join(', ')}</span>` : me.carrying ? ` <span class="muted small">carrying ${me.carrying} bill(s)</span>` : ''}</label>
     <label class="check wn"><input type="radio" name="wn" value="wait"> ⏳ <b>Wait here for more orders</b> <span class="muted small">up to ${target('pilot_wait')} min</span></label>
     <div class="modal-actions"><button class="btn primary" data-x="yes">OK</button></div>`);
   w.onclick = async (ev) => {
     if (!ev.target.closest('[data-x]')) return;
     const v = $('input[name=wn]:checked', w)?.value || 'warehouse', [st, pk] = v.split(':');
+    if (st === 'warehouse' && (next || []).length && !(await confirmBox({ title: 'Pickups still left', ok: 'Go to warehouse anyway', cancel: 'Go back',
+      html: `<p>You still have <b>${next.length}</b> pickup(s): ${next.map((x) => `<b>${esc(x.dist_name || '')}</b>`).join(', ')}.</p><p>Go to the warehouse anyway?</p>` }))) return;
     try { await call('ops_pilot_set', { p_state: st, p_pickup: pk ? Number(pk) : null, p_loc: loc }); } catch (e) { toast(e.message, 'error'); }
     w.remove(); if (st === 'next') openPk.add(Number(pk)); reload();
   };
