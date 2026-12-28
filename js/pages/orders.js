@@ -76,6 +76,7 @@ export default {
     let callingDist = '', callingVia = '';  // Order Sheet: the distributor being called now (typed qty goes to him)
     // where to buy: options from the distributor lists, the team's shared choices for today, who is calling whom
     let optsOf = {}, picks = new Map(), callingNow = [], listStat = [], pollT = null;
+    const dupOk = new Set();   // "Order anyway" on a duplicate warning (this visit)
     try { more = localStorage.getItem('orderMoreCols') === '1'; } catch { /* ignore */ }
 
     whSel.onchange = () => { rememberWarehouse(whSel.value); callingDist = ''; distFilter = ''; extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); load(); };
@@ -124,6 +125,10 @@ export default {
       if (!force && withLevels.length && withLevels.every((r) => r.qty_7 == null)) return load(true);
       stockAt = up[0]?.created_at || null;
       const stockFile = up[0]?.file_name || '';
+      // confirmed duplicates ("same medicine"): their stock counts for this one too (converted by pack: 57 × 15 tab = 85 × 10 tab)
+      const packN = (p) => { const m = String(p || '').match(/(\d+(?:\.\d+)?)/); return m ? Number(m[1]) : null; };
+      const dupStockFor = (id, pack) => (dupOf[id] || []).filter((d) => d.status === 'same' && Number(d.qty) > 0)
+        .reduce((s, d) => { const a = packN(d.pack), b = packN(pack); return s + (a && b ? Number(d.qty) * a / b : Number(d.qty)); }, 0);
       rows = sheet.map((r) => {
         const counted = r.closing === null ? (r.stock_flag === 'No conversion' ? null : 0) : Number(r.closing);
         // supplied quantities received after the stock upload count as stock
@@ -132,10 +137,11 @@ export default {
         const open = Number(r.open_qty || 0);
         const bounced = Number(r.bounce_qty || 0) > 0;
         const level = { can_order: r.can_order, min_stock: r.min_stock, max_stock: r.max_stock, grp: r.grp };
+        const dupAdd = closing === null ? 0 : Math.floor(dupStockFor(r.item_id, r.pack_size));
         return {
-          ...r, counted, recv, closing, open, bounced,
+          ...r, counted, recv, closing, open, bounced, dupAdd,
           // discontinued for this warehouse (Duplicate Items list): never suggested
-          suggested: closing === null || r.disc ? 0 : orderQty(level, closing, open, cfg),
+          suggested: closing === null || r.disc ? 0 : orderQty(level, closing + dupAdd, open, cfg),
           shelfDays: closing === null ? null : daysOnShelf(closing, Number(r.per_day || 0)),
           orderedToday: Number(r.today_qty || 0) > 0 && !bounced,
           bns: flags.flags.get(r.item_id) || null,      // bought often, hardly selling
@@ -169,7 +175,11 @@ export default {
         // uploaded after today's order (e.g. more for a scheme): don't treat it as already ordered
         if (r.orderedToday && r.last_order_at && Date.parse(a.at) > Date.parse(r.last_order_at)) { r.orderedToday = false; unticked.delete(r.item_id); }
       }
-      rows.forEach((r) => { r.dupWith = dupOf[r.item_id] || null; r.tag = tagOf(r); });
+      // duplicates worth a note: confirmed ones, old "same name & pack" ones, and possible ones where the other entry has stock
+      rows.forEach((r) => {
+        const rel = (dupOf[r.item_id] || []).filter((d) => d.status === 'same' || d.kind === 'code' || Number(d.qty) > 0);
+        r.dupWith = rel.length ? rel : null; r.tag = tagOf(r);
+      });
       // blocked: always unticked. Buying-not-selling: unticked only if Admin chose "Warn and untick".
       // Check Duplicate: unticked until someone checks it.
       rows.forEach((r) => {
@@ -251,11 +261,22 @@ export default {
       ? `<div class="onorder-note">🟠 <b>Ordered ${dayWord(r.last_order_at)} ${fmtDateTime(r.last_order_at).split(', ')[1] || ''} — ${fmtNum(r.open, 2)} strips</b>${r.last_order_by ? ` · ${esc(r.last_order_by)}` : ''}${r.last_order_distributor ? ` · ${esc(r.last_order_distributor)}` : ''}${r.last_order_no ? ` · ${esc(r.last_order_no)}` : ''} · <b>not received yet</b></div>`
       : r.orderedToday
       ? `<div class="today-note">Ordered today ${fmtDateTime(r.last_order_at).split(', ')[1] || ''} – ${fmtNum(r.today_qty, 2)} strips${r.last_order_by ? ` (${esc(r.last_order_by)})` : ''}${r.last_order_distributor ? `, ${esc(r.last_order_distributor)}` : ''}${r.last_order_no ? ` · ${esc(r.last_order_no)}` : ''} · ${r.last_received ? 'received' : 'on order'}</div>` : '';
+    const dupNote = (r) => {
+      const same = r.dupWith.filter((d) => d.status === 'same'), maybe = r.dupWith.filter((d) => d.status !== 'same');
+      const canDecide = isRole('admin', 'manager', 'purchase');
+      const st = (d) => (d.qty === null || d.qty === undefined ? '' : Number(d.qty) > 0 ? ` — <b>${fmtNum(d.qty)} in stock</b>` : ' — 0 in stock');
+      let h = '';
+      if (same.length) h += `<div class="dup-note sure">⚠️ <b>Same medicine as</b> ${same.map((d) => `${esc(d.name)} <span class="muted">${esc(d.pack || '')}</span>${st(d)}`).join(', ')}
+        ${r.admin && canPlace ? ' <button class="linkbtn arm">Remove from order</button> <button class="linkbtn dupok">Order anyway</button>' : r.dupAdd ? ' · <span class="small">its stock is counted in the suggestion</span>' : ''}</div>`;
+      for (const d of maybe.slice(0, 2)) h += `<div class="dup-note">Please check duplicate name: <b>${esc(d.name)}</b> <span class="muted">${esc(d.pack || '')}</span>${st(d)}
+        ${canDecide ? ` <button class="linkbtn dupyes" data-o="${d.id}">✔ Same medicine</button> <button class="linkbtn dupno" data-o="${d.id}">✗ Different</button>` : ''}</div>`;
+      return h;
+    };
     const flagNote = (r) => (r.blocked
       ? `<div class="bounce-note">Blocked by Admin${r.blocked.reason ? `: ${esc(r.blocked.reason)}` : ''} — can't be ordered here</div>` : '')
       + (r.bns ? `<div><span class="pill failed" title="See Purchases → Buying, not selling">${esc(bnsLabel(r.bns, flags.days))}</span></div>` : '')
       + (r.admin ? `<div class="admin-note">${r.admin.sheet_no ? `<span class="chip small sheetno${Date.parse(r.admin.at) < Date.now() - 864e5 ? ' old' : ''}" title="Admin sheet number">${esc(r.admin.sheet_no)}</span> ` : ''}${r.admin.is_pending ? `<span class="chip small pend">Pending ${fmtNum(r.admin.qty)}</span>` : r.adminOnly || !r.appSuggested ? '<b>Added by Admin</b>' : `<b>Admin: ${fmtNum(r.admin.qty)}</b> (app: ${fmtNum(r.appSuggested)})`}${r.admin.sheet?.s15 != null ? ` · 15 days sale ${fmtNum(r.admin.sheet.s15)}` : ''}${r.admin.note ? ` — ${esc(r.admin.note)}` : ''}${isRole('admin') ? ' <button type="button" class="linkbtn inline arm">remove</button>' : ''}</div>` : '')
-      + (r.dupWith ? `<div class="short-note">Possible duplicate code: ${esc(r.dupWith.slice(0, 3).join(', '))}</div>` : '')
+      + (r.dupWith && !dupOk.has(r.item_id) ? dupNote(r) : '')
       + (r.short?.status === 'found'
         ? `<div class="found-note"><b>Available — order now.</b> Found by ${esc(r.short.found_by || '')}</div>`
         : r.short ? `<div class="short-note">Marked short ${fmtDateTime(r.short.last_mark)} by ${esc(r.short.by || '')} (Pharmarack ✓ Retailer Shakti ✓)${r.short.days > 1 ? ` · <b>${r.short.days} days</b>` : ''}${r.short.note ? ` — ${esc(r.short.note)}` : ''}</div>` : '');
@@ -602,6 +623,14 @@ export default {
           navigator.clipboard?.writeText(r.name).then(() => toast(`"${r.name}" copied — paste it in Retailer Shakti's search`), () => {});
           window.open('https://retailershakti.com/', '_blank', 'noopener');
         }));
+        const dupDecide = async (b, st) => {
+          const r = rows.find((x) => x.item_id === Number(b.closest('tr').dataset.id));
+          try { await sb.rpc('dup_decide', { p_a: r.item_id, p_b: Number(b.dataset.o), p_status: st }).then(check); toast(st === 'same' ? 'Marked same medicine — stock counted together' : 'Marked different'); load(); }
+          catch (e) { toast(e.message, 'error'); }
+        };
+        $$('button.dupyes', view).forEach((b) => (b.onclick = () => dupDecide(b, 'same')));
+        $$('button.dupno', view).forEach((b) => (b.onclick = () => dupDecide(b, 'different')));
+        $$('button.dupok', view).forEach((b) => (b.onclick = () => { dupOk.add(Number(b.closest('tr').dataset.id)); paint(); }));
         $$('button.arm', view).forEach((b) => (b.onclick = async () => {
           const r = rows.find((x) => x.item_id === Number(b.closest('tr').dataset.id));
           try { await sb.rpc('remove_admin_lines', { p_warehouse_id: Number(whSel.value), p_ids: [r.admin.id] }).then(check); toast('Admin line removed'); load(); }

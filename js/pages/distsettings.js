@@ -1,6 +1,6 @@
 // Settings → Distributors: discount %, "regular items only", priority, pause (Admin edits; everyone sees)
 import { sb, check, state } from '../db.js';
-import { esc, $, $$, toast, confirmBox, fmtDate, todayISO } from '../ui.js';
+import { esc, $, $$, toast, confirmBox, promptBox, fmtDate, todayISO } from '../ui.js';
 import { pausedNow, pauseLabel } from '../distopts.js';
 
 const COLS = 'id, name, merged_into, disc_pct, disc_approx, regular_only, priority, paused, paused_till, paused_reason, paused_by';
@@ -42,7 +42,8 @@ export async function drawDistSettings(box, { isAdmin, onChange = () => {} } = {
             : `<span class="pill done">Active</span>${isAdmin ? ' <button class="btn ghost small ds-pause">Pause</button>' : ''}`}</td></tr>`; }).join('')}
       </table></div>
       ${isAdmin ? `<div class="filters" style="margin-top:8px"><label class="small">Add a distributor to this table
-        <select id="dsAdd"><option value="">Choose…</option>${dists.filter((d) => !shown.has(d.id)).map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></label></div>` : ''}`;
+        <select id="dsAdd"><option value="">Choose…</option>${dists.filter((d) => !shown.has(d.id)).map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></label>
+        <button class="btn small" id="dsNew">+ New distributor</button></div>` : ''}`;
     if (!isAdmin) return;
     const save = async (id, patch, msg = 'Saved') => {
       try {
@@ -76,6 +77,18 @@ export async function drawDistSettings(box, { isAdmin, onChange = () => {} } = {
         draw();
       };
     });
+    if ($('#dsNew', box)) $('#dsNew', box).onclick = async () => {
+      const name = (await promptBox({ title: 'New distributor', label: 'Name as on their bills', ok: 'Add' }))?.trim();
+      if (!name) return;
+      const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const same = dists.find((d) => d.name.toLowerCase().replace(/[^a-z0-9]/g, '') === key);
+      if (same) { shown.add(same.id); draw(); toast(`${same.name} is already there`); return; }
+      try {
+        const [d] = await sb.from('distributors').insert({ name }).select(COLS).then(check);
+        dists.push(d); dists.sort((a, b) => a.name.localeCompare(b.name)); shown.add(d.id);
+        toast(`${d.name} added — set the discount and priority`); onChange(); draw();
+      } catch (e) { toast(/duplicate|unique/i.test(e.message) ? 'A distributor with this name already exists (maybe merged or inactive)' : e.message, 'error'); }
+    };
     if ($('#dsAdd', box)) $('#dsAdd', box).onchange = (e) => { if (e.target.value) { shown.add(Number(e.target.value)); draw(); } };
   };
   draw();

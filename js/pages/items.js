@@ -1,4 +1,5 @@
 import { historyLink } from './history.js';
+import { showDups } from './dups.js';
 import { sb, check, state, isRole } from '../db.js';
 import { esc, $, $$, fmtNum, fmtDateTime, toast, confirmBox, readExcel, downloadExcel } from '../ui.js';
 
@@ -26,6 +27,7 @@ export default {
         <div class="tabs-inline" id="tabs">
           <button class="tab on" data-v="all">All medicines</button>
           <button class="tab" data-v="check">Needs checking</button>
+          <button class="tab" data-v="dups">Duplicates</button>
           <button class="tab" data-v="history">Upload history</button>
           ${canEdit ? '<button class="tab" data-v="upload">Upload sheets</button>' : ''}
         </div>
@@ -45,7 +47,7 @@ export default {
       $$('#tabs .tab', el).forEach((x) => x.classList.toggle('on', x.dataset.v === v));
       const view = $('#view', el);
       view.innerHTML = '<div class="loading">Loading…</div>';
-      ({ all: showAll, check: showCheck, history: showHistory, upload: showUpload })[v](view)
+      ({ all: showAll, check: showCheck, dups: showDups, history: showHistory, upload: showUpload })[v](view)
         .catch((e) => { view.innerHTML = `<div class="note error">${esc(e.message)}</div>`; });
     }
 
@@ -323,6 +325,6 @@ export default {
       } catch (e) { work.innerHTML = `<div class="note error">${esc(e.message)}</div>`; }
     }
 
-    show('all');
+    show(/[?&]tab=dups/.test(location.hash) ? 'dups' : 'all');
   },
 };
