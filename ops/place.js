@@ -188,7 +188,7 @@ export async function drawPlace(el) {
     if (v.startsWith('p:')) { S.deliv = 'pilot'; S.pilot = v.slice(2); } else S.deliv = v;
     redraw();
   };
-  $$('[data-xcb]', el).forEach((b) => (b.onclick = () => billCheckBox(all.filter((l) => String(l.place_id) === b.dataset.xcb && l.status === 'open' && [5, 6].includes(l.stage)), () => redraw())));
+  $$('[data-xcb]', el).forEach((b) => (b.onclick = () => billCheckBox(all.filter((l) => String(l.place_id) === b.dataset.xcb && l.status !== 'cancelled'), () => redraw())));
   $$('[data-xc]', el).forEach((b) => (b.onclick = async () => { try { await call('ops_crosscheck', { p_order: Number(b.dataset.xc) }); toast('Cross-checked'); redraw(); } catch (e) { toast(e.message, 'error'); } }));
   $$('[data-bp]', el).forEach((b) => (b.onclick = async () => { const u = await fileUrl(b.dataset.bp); if (u) window.open(u, '_blank'); else toast('Photo not found', 'error'); }));
   $$('[data-wa]', el).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); notifyOrders([Number(b.dataset.wa)], { again: true }); }));

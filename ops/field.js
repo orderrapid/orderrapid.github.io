@@ -415,7 +415,7 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
     catch (e) { geoFail(e); b.disabled = false; b.textContent = office ? '📍 Mark reached (for him)' : '📍 Reached distributor'; }
   }));
   $$('[data-pk]', el).forEach((b) => (b.onclick = () => pickedDialog(groups.get(Number(b.dataset.pk)), Number(b.dataset.pk), reload, office)));
-  $$('[data-bcp]', el).forEach((b) => (b.onclick = () => billCheckBox(lines.filter((l) => String(l.place_id) === b.dataset.bcp && l.status === 'open' && [5, 6].includes(l.stage)), reload)));
+  $$('[data-bcp]', el).forEach((b) => (b.onclick = () => billCheckBox(lines.filter((l) => String(l.place_id) === b.dataset.bcp && l.status !== 'cancelled'), reload)));
   $$('[data-rfp]', el).forEach((b) => (b.onclick = () => reload()));
   $$('[data-bs]', el).forEach((b) => (b.onclick = () => sendBillDialog(groups.get(Number(b.dataset.bs)), Number(b.dataset.bs), reload)));
   // checked (or waited long enough): pick up with the checked quantities and the bill photo already sent

@@ -184,7 +184,7 @@ async function checkAlerts() {
       ${longC.map((r) => `<div class="gbrow"><b>${esc(r.name)}</b> · ${r.carrying} bill(s) since ${hm(r.carry_from)} (${dur(minsSince(r.carry_from))}) — not handed to the warehouse${r.callback_at ? ` · asked to come back ${hm(r.callback_at)}` : ''}
         <span class="gbbtns">${r.mobile ? `<a class="btn small" href="tel:${esc(String(r.mobile).replace(/\D/g, '').slice(-10))}">📞 Call</a>` : ''}${r.callback_at ? '' : `<button class="btn small" data-cbk="${r.id}">🔙 Ask to come back</button>`}</span></div>`).join('')}</div>`);
     box.innerHTML = parts.join('');
-    $$('[data-bck]', box).forEach((b) => (b.onclick = () => billCheckBox(ls.filter((l) => String(l.place_id) === b.dataset.bck && l.status === 'open' && [5, 6].includes(l.stage)), () => route())));
+    $$('[data-bck]', box).forEach((b) => (b.onclick = () => billCheckBox(ls.filter((l) => String(l.place_id) === b.dataset.bck && l.status !== 'cancelled'), () => route())));
     $$('[data-cbk]', box).forEach((b) => (b.onclick = async () => { try { await call('ops_pilot_callback', { p_user: b.dataset.cbk }); toast('Sent — it shows on his phone'); checkAlerts(); } catch (e) { toast(e.message, 'error'); } }));
     $$('[data-oa]', box).forEach((b) => (b.onclick = async () => {
       if (!(await confirmBox({ title: `Order again — ${b.dataset.arr}`, ok: 'Yes, order again', cancel: 'Cancel',
