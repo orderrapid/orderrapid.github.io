@@ -306,3 +306,24 @@ select.breason.empty, select.btype.empty { border-color: var(--warn); background
 .areadd .areas{position:fixed;z-index:60;background:#fff;border:1px solid #cfd8d6;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:8px 12px;display:flex;flex-direction:column;gap:4px;min-width:220px}
 .areadd .areas .check{white-space:nowrap;display:flex;flex-direction:row;align-items:center;gap:8px;margin:0;font-weight:normal}
 .areadd .areas .check input{width:auto;margin:0}
+
+/* Update 62: where to buy — options on the Order Sheet */
+.dopts { display: flex; flex-direction: column; gap: 3px; margin-top: 5px; min-width: 210px; }
+.dopt { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; text-align: left; background: #fff; border: 1px solid var(--line, #ddd); border-radius: 6px; padding: 3px 7px; cursor: pointer; font: inherit; font-size: 12px; }
+.dopt:hover { border-color: var(--brand); }
+.dopt.on { border: 2px solid var(--brand); padding: 2px 6px; background: var(--good-soft); }
+.dopt .dn { font-weight: 600; }
+.dopt .doff { white-space: nowrap; color: var(--muted, #666); }
+.dopt .doff.best { color: #166534; font-weight: 600; }
+.dopt .ddet { grid-column: 1 / -1; color: var(--muted, #666); font-size: 11px; }
+.chips.calls { align-items: center; }
+.chips.calls .calling-by { font-style: normal; font-size: 11px; margin-left: 4px; color: #9a3412; }
+.dlists { font-size: 12px; margin: 4px 0 6px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.dlists .dl { display: inline-flex; align-items: center; gap: 4px; }
+.dlists .dl i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #9ca3af; }
+.dlists .dl.green i { background: #16a34a; } .dlists .dl.amber i { background: #d97706; } .dlists .dl.red i { background: #dc2626; }
+.dlists .dl.grey { color: #9ca3af; }
+.note.callbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.toast-act { margin-left: 10px; background: transparent; border: 1px solid rgba(255,255,255,.7); color: #fff; border-radius: 6px; padding: 2px 10px; cursor: pointer; font: inherit; }
+.tbl.dset input[type=number] { width: 80px; }
+.tbl.dset tr.paused td { background: #fff7ed; }
