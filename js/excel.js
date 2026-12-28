@@ -21,6 +21,11 @@ export const COLUMNS = {
     sku:    ['itemcodeskuid', 'itemcode', 'skuid', 'sku', 'productcode'],
     loose:  ['quantityloose', 'qtyloose', 'looseqty', 'loosequantity'],
   },
+  inventory: {   // Rio inventory export: Product, Pack size, Catalog ID, SKU ID, Status, Sellable qty …
+    name: ['product', 'productname', 'medicinename', 'medicinesname', 'itemname', 'medicine'],
+    pack: ['packsize', 'pack'],
+    qty:  ['sellableqty', 'sellablequantity', 'qty', 'quantity', 'stock'],
+  },
   stock: {
     name:  ['medicinesname', 'medicinename', 'itemname', 'productname', 'medicine'],
     pack:  ['packsize', 'pack'],
@@ -98,6 +103,7 @@ export const COLUMNS = {
 const REQUIRED = {
   sales: ['date', 'bill', 'name', 'pack', 'qty'],
   stock: ['name', 'pack', 'loose'],
+  inventory: ['name', 'pack', 'qty'],
   items: ['name', 'pack', 'loose'],
   purchase: ['date', 'bill', 'dist', 'name', 'pack', 'qty'],
   dupes: ['name', 'pack', 'decision'],
@@ -226,6 +232,20 @@ export function cleanPack(p) {
     : UNIT[u] || (u ? u[0].toUpperCase() + u.slice(1).replace(/s$/, '') : '');
   const countable = unit === 'Tablet' || unit === 'Capsule';
   return { pack: `${m[2]}${unit ? ' ' + unit : ''}`, perStrip: countable && ['strip', 'box', 'packet', 'pack', 'blister'].includes(box) ? qty : 1 };
+}
+
+// Rio inventory (whole area): name, pack, sellable qty in strips / packs
+export function parseInventory(rows) {
+  const { headerRow, map } = findColumns(rows, 'inventory');
+  const out = [];
+  let skipped = 0;
+  for (let i = headerRow + 1; i < rows.length; i++) {
+    const row = rows[i] || [];
+    const n = cleanName(text(row[map.name]));
+    if (isJunk(n)) { skipped++; continue; }
+    out.push({ n, p: cleanPack(text(row[map.pack])).pack, q: Math.max(0, numOf(row[map.qty]) || 0) });
+  }
+  return { rows: out, skipped };
 }
 
 export function parseSales(rows) {
@@ -474,7 +494,7 @@ export function parseWorkbook(XLSX, data, kind) {
     return { ...sheets[0], sheets };
   }
   const { sheet, rows } = pickSheet(XLSX, wb, kind);
-  const parser = { sales: parseSales, stock: parseStock, items: parseItemMaster, purchase: parsePurchase, dupes: parseDupes, details: parseDetails, adminorder: parseAdminOrder, bounce: parseBounce, returns: parseReturns }[kind];
+  const parser = { sales: parseSales, stock: parseStock, items: parseItemMaster, purchase: parsePurchase, dupes: parseDupes, details: parseDetails, adminorder: parseAdminOrder, bounce: parseBounce, returns: parseReturns, inventory: parseInventory }[kind];
   return { sheet, ...parser(rows) };
 }
 
