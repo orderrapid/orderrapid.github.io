@@ -70,15 +70,16 @@ export const COLUMNS = {
   adminorder: {
     name: ['medicinename', 'medicinesname', 'itemname', 'productname', 'medicine'],
     pack: ['packsize', 'pack'],
-    qty:  ['qtytoorder', 'qtytobeordered', 'qty', 'qtystrips', 'qtystrip', 'quantity', 'orderqty', 'orderquantity', 'ordqty'],
+    qty:  ['qtytoorder', 'qtytobeordered', 'qty', 'qtystrips', 'qtystrip', 'quantity', 'orderqty', 'orderquantity', 'ordqty', 'order'],
     tag:  ['tag', 'tags', 'priority', 'type', 'ordertype'],
     // optional figures from Admin's sheet — used where the app has none (e.g. first-time medicines)
-    closing: ['closingstockstrip', 'closingstockstrips', 'closingstock', 'closing', 'stockstrip', 'stock'],
+    closing: ['closingstockstrip', 'closingstockstrips', 'closingstrip', 'closingstrips', 'closingqty', 'closingstock', 'closing', 'stockstrip', 'stock'],
     min:  ['min', 'minstock'],
     max:  ['max', 'maxstock'],
-    s7:   ['7dayssale', '7daysale', '7dayssales', 'sale7days', 'sold7days'],
-    s15:  ['15dayssale', '15daysale', '15dayssales', 'sale15days', 'sold15days'],
-    s30:  ['30dayssale', '30daysale', '30dayssales', 'sale30days', 'sold30days'],
+    s7:   ['7dayssale', '7daysale', '7dayssales', 'sale7days', 'sold7days', 'last7dayssale', 'last7dayssales'],
+    s15:  ['15dayssale', '15daysale', '15dayssales', 'sale15days', 'sold15days', 'last15dayssale', 'last15dayssales'],
+    s30:  ['30dayssale', '30daysale', '30dayssales', 'sale30days', 'sold30days', 'last30dayssale', 'last30dayssales'],
+    mt:   ['medtype', 'medicinetype', 'movement', 'movementtype'],   // Fast / Average / Slow (Regular) / Rare …
     dist: ['distributorsuggested', 'suggesteddistributor', 'distributor', 'distributorname', 'supplier', 'suppliername', 'party', 'partyname'],
     note: ['note', 'notes', 'remark', 'remarks', 'scheme', 'offer'],
   },
@@ -398,11 +399,12 @@ export function parseAdminOrder(rows) {
     const q = toNumber(row[map.qty]);
     if (q === null || q <= 0) { skipped++; continue; }   // nothing to order on this line
     const num = (f) => (map[f] === undefined ? null : toNumber(row[map[f]]));
-    out.push({ n: cleanName(n), p: cleanPack(text(row[map.pack])).pack, q, t: col(row, 'tag'), d: col(row, 'dist'), note: col(row, 'note'),
+    const tg = col(row, 'tag');   // a "Type" column may hold other words (Ok, discontinue): only the four tags count
+    out.push({ n: cleanName(n), p: cleanPack(text(row[map.pack])).pack, q, t: /^(urg|reg|rare)|dup/i.test(tg) ? tg : '', d: col(row, 'dist'), note: col(row, 'note'), mt: col(row, 'mt'),
       c: num('closing'), mn: num('min'), mx: num('max'), s7: num('s7'), s15: num('s15'), s30: num('s30') });
   }
   return { rows: out, problems, skipped, headerRow,
-    found: ['tag', 'closing', 'min', 'max', 's7', 's15', 's30', 'dist', 'note'].filter((f) => f in map) };
+    found: ['tag', 'closing', 'min', 'max', 's7', 's15', 's30', 'mt', 'dist', 'note'].filter((f) => f in map) };
 }
 
 // Medicine bounce list (store did not have what a customer asked for): only the medicine name is required
@@ -461,6 +463,16 @@ export function parseWorkbook(XLSX, data, kind) {
     const name = wb.SheetNames.find((n) => /distributor/i.test(n)) || wb.SheetNames[0];
     return { sheet: name, ...parseRioArrangement(XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: false })) };
   }
+  if (kind === 'adminorder') {   // one sheet per area: read every sheet that has the columns, the screen asks which
+    const sheets = [];
+    for (const name of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: false });
+      try { findColumns(rows, kind); } catch { continue; }
+      sheets.push({ sheet: name, ...parseAdminOrder(rows) });
+    }
+    if (!sheets.length) pickSheet(XLSX, wb, kind);   // throws the usual "could not find the column headings"
+    return { ...sheets[0], sheets };
+  }
   const { sheet, rows } = pickSheet(XLSX, wb, kind);
   const parser = { sales: parseSales, stock: parseStock, items: parseItemMaster, purchase: parsePurchase, dupes: parseDupes, details: parseDetails, adminorder: parseAdminOrder, bounce: parseBounce, returns: parseReturns }[kind];
   return { sheet, ...parser(rows) };
@@ -492,6 +504,10 @@ const DL_RATE = ['rate', 'ptr', 'purchaserate', 'prate', 'netrate', 'price'];
 const DL_VALUE = ['value', 'amount', 'subtotal', 'stockvalue', 'closingvalue', 'total'];
 const DL_COMP = ['company', 'companyname', 'mfg', 'mfr', 'manufacturer', 'mfgname', 'brand'];
 const DL_CODE = ['code', 'itemcode', 'productcode', 'icode'];
+const DL_SCHEME = ['scheme', 'schemes', 'deal', 'offer', 'freescheme'];
+const DL_MRP = ['mrp', 'mrprate'];
+// "5+1", "5+1` 5+1", "10 + 1" → "5+1"
+export const schemeOf = (v) => { const m = String(v ?? '').match(/(\d+(?:\.\d+)?)\s*\+\s*(\d+(?:\.\d+)?)/); return m && Number(m[1]) > 0 && Number(m[2]) > 0 ? `${Number(m[1])}+${Number(m[2])}` : null; };
 const numOf = (v) => { if (v === null || v === undefined || v === '') return null; const n = Number(String(v).replace(/,/g, '').trim()); return isFinite(n) ? n : null; };
 const cleanListName = (s) => String(s ?? '').replace(/\s*\*\s*/g, ' ').replace(/\s+/g, ' ').trim();
 const JUNK = /^(continued|cont\.*|sub\s*total|grand\s*total|page\s*:?|total\b|gstin|phone|e-?mail|order\s+form|closing\s+stock|item\s+name)/i;
@@ -505,7 +521,7 @@ export function parseDistList(rows, aoaStyles) {
     const at = (al) => { for (const a of al) { const i = cells.indexOf(a); if (i !== -1) return i; } return -1; };
     const ni = at(DL_NAME);
     if (ni === -1) continue;
-    const pi = at(DL_PACK), qi = at(DL_QTY), ri = at(DL_RATE), vi = at(DL_VALUE), ci = at(DL_COMP), ki = at(DL_CODE);
+    const pi = at(DL_PACK), qi = at(DL_QTY), ri = at(DL_RATE), vi = at(DL_VALUE), ci = at(DL_COMP), ki = at(DL_CODE), si = at(DL_SCHEME), mi = at(DL_MRP);
     if (pi === -1 && qi === -1) continue;
     const out = []; let company = null, skipped = 0;
     for (const row of rows.slice(h + 1)) {
@@ -524,9 +540,10 @@ export function parseDistList(rows, aoaStyles) {
       let r = ri !== -1 ? numOf(row[ri]) : null;
       const v = vi !== -1 ? numOf(row[vi]) : null;
       if (r === null && v !== null && q) r = Math.round((v / q) * 100) / 100;
-      out.push({ n, p, c: ci !== -1 ? String(row[ci] ?? '').trim() || company : company, q, r, k: ki !== -1 && row[ki] != null ? String(row[ki]).trim() : null });
+      out.push({ n, p, c: ci !== -1 ? String(row[ci] ?? '').trim() || company : company, q, r, k: ki !== -1 && row[ki] != null ? String(row[ki]).trim() : null,
+        s: si !== -1 ? schemeOf(row[si]) : null, m: mi !== -1 ? numOf(row[mi]) : null });
     }
-    return { format: 'columns', hasStock: qi !== -1, date, rows: out, skipped, companies: new Set(out.map((x) => x.c).filter(Boolean)).size };
+    return { format: 'columns', hasStock: qi !== -1, hasScheme: si !== -1, date, rows: out, skipped, companies: new Set(out.map((x) => x.c).filter(Boolean)).size };
   }
   // 2) Marg "Order Form": a single column of "NAME   PACK"
   const lines = rows.map((r) => String((r || []).find((x) => x !== null && x !== '') ?? '').replace(/\s+$/, ''));

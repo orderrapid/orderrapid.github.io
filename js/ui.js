@@ -41,14 +41,20 @@ export function addDays(iso, n) {
 }
 
 let toastTimer;
-export function toast(msg, kind = 'ok') {
+export function toast(msg, kind = 'ok', action = null) {   // action: { label, fn } — e.g. Undo
   let el = $('#toast');
   if (!el) { el = document.createElement('div'); el.id = 'toast'; document.body.appendChild(el); }
   el.className = `toast ${kind}`;
   el.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'toast-act'; b.textContent = action.label;
+    b.onclick = () => { el.hidden = true; action.fn(); };
+    el.append(' ', b);
+  }
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), kind === 'error' ? 7000 : 3500);
+  toastTimer = setTimeout(() => (el.hidden = true), kind === 'error' ? 7000 : action ? 6000 : 3500);
 }
 
 // A simple confirm box that can show HTML (used for "you are uploading to X").
