@@ -1,5 +1,5 @@
 import { sb, check, state, rememberWarehouse, warehouseName, role } from '../db.js';
-import { esc, $, $$, fmtDate, fmtNum, warehouseOptions, downloadExcel, todayISO, addDays } from '../ui.js';
+import { esc, $, $$, fmtDate, fmtDateTime, fmtNum, warehouseOptions, downloadExcel, todayISO, addDays } from '../ui.js';
 import { drawTat } from '../tat.js';
 import { drawCohort } from '../cohort.js';
 import { drawOrdering } from '../ordering.js';
@@ -274,5 +274,21 @@ export default {
     };
 
     load();
+
+    // Order Sheet: much cheaper distributor skipped, and why (last 7 days)
+    if (['admin', 'manager'].includes(role())) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = '<h3 style="margin-top:0">Cheaper distributor skipped — last 7 days</h3><div class="loading">Loading…</div>';
+      el.appendChild(card);
+      sb.rpc('dist_skip_report', { p_days: 7 }).then(check).then((L) => {
+        card.innerHTML = `<h3 style="margin-top:0">Cheaper distributor skipped — last 7 days</h3>
+          <p class="muted small">When the team orders from a distributor giving more than 5% less off than the best option, the Order Sheet asks why.</p>
+          ${L.length ? `<div class="scroll"><table class="tbl compact"><tr><th>When</th><th>Area</th><th>Medicine</th><th>Ordered from</th><th>Best was</th><th>Reason</th><th>By</th></tr>
+          ${L.map((x) => `<tr><td class="nowrap">${fmtDateTime(x.at)}</td><td>${esc(x.warehouse)}</td><td>${esc(x.item)} <span class="muted small">${esc(x.pack || '')}</span></td>
+            <td>${esc(x.picked || '')} <span class="muted small">${x.pick_off ?? '—'}% off</span></td><td>${esc(x.best || '')} <span class="muted small">${x.best_off ?? '—'}% off</span></td>
+            <td>${esc(x.reason)}</td><td>${esc(x.by || '')}</td></tr>`).join('')}</table></div>` : '<p class="muted small">Nothing skipped.</p>'}`;
+      }, () => card.remove());
+    }
   },
 };

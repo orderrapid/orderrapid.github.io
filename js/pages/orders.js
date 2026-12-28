@@ -8,6 +8,7 @@ import { orderQty, daysOnShelf, GROUP_ORDER } from '../analysis.js';
 import { levelsStatus, recalculate, loadSettings } from '../levels.js';
 import { orderSheetFlags, bnsLabel } from '../bns.js';
 import { fmtH } from '../tat.js';
+import { rankOptions, offText, detailText, pausedNow, pauseLabel } from '../distopts.js';
 
 const SHOW = 500;   // rows drawn per tab; the download has everything
 export const METHODS = [['call', 'Call'], ['pharmarack', 'Pharmarack'], ['excel', 'Excel sheet shared'], ['software', 'Distributor software'], ['other', 'Other']];
@@ -73,9 +74,11 @@ export default {
     const methodChoice = new Map(); // distributor_id -> { m: how the order is placed, note }
     const delivChoice = new Map();  // distributor_id -> { eta: same|next, delivery, pilot, morning }
     let callingDist = '', callingVia = '';  // Order Sheet: the distributor being called now (typed qty goes to him)
+    // where to buy: options from the distributor lists, the team's shared choices for today, who is calling whom
+    let optsOf = {}, picks = new Map(), callingNow = [], listStat = [], pollT = null;
     try { more = localStorage.getItem('orderMoreCols') === '1'; } catch { /* ignore */ }
 
-    whSel.onchange = () => { rememberWarehouse(whSel.value); callingDist = ''; extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); load(); };
+    whSel.onchange = () => { rememberWarehouse(whSel.value); callingDist = ''; distFilter = ''; extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); load(); };
     $('#recalc', el).onclick = () => load(true);
     $$('#tabs .tab', el).forEach((b) => (b.onclick = () => { tab = b.dataset.t; draw(); }));
 
@@ -179,6 +182,8 @@ export default {
       // already ordered today: unticked unless someone ticked it on purpose
       rows.forEach((r) => { if (r.orderedToday && !userTicked.has(r.item_id)) unticked.add(r.item_id); });
 
+      await loadWhere(wh);
+      if (seq !== loadSeq) return;
       // freshness box
       $('#fresh', el).innerHTML = st.run
         ? `<span class="label">Min / Max from sales up to</span><span class="value">${fmtDate(st.run.sales_up_to)}</span>
@@ -196,6 +201,25 @@ export default {
       if (noConv) alerts.push(`<b>${noConv}</b> medicine(s) have stock but no loose-to-strip conversion, so they are left out of the order. ${isRole('admin', 'manager') ? '<a href="#/items">Fix in Item master</a>' : 'Ask the Admin or Manager to fix them in Item master.'}`);
       $('#alerts', el).innerHTML = alerts.map((a) => `<div class="note ${a.startsWith('<span class="info">') && !a.includes('not from today') ? '' : 'warn'}">${a}</div>`).join('');
       draw();
+    }
+
+    // options per medicine (distributor lists) + today's shared choices + who is calling
+    async function loadWhere(wh) {
+      const ids = rows.filter((r) => r.suggested > 0 || extra.has(r.item_id)).map((r) => r.item_id);
+      const [op, pk, ls] = await Promise.all([
+        ids.length ? sb.rpc('order_dist_options', { p_item_ids: ids }).then(check).catch(() => ({})) : {},
+        sb.rpc('order_picks_get', { p_warehouse_id: Number(wh) }).then(check).catch(() => null),
+        sb.rpc('dist_list_status').then(check).catch(() => []),
+      ]);
+      optsOf = op || {}; listStat = ls || [];
+      setPicks(pk);
+    }
+    function setPicks(pk) {
+      if (!pk) return false;
+      const before = JSON.stringify([...picks.entries()]) + JSON.stringify(callingNow);
+      picks = new Map((pk.picks || []).map((x) => [Number(x.item_id), { d: x.d, nohave: (x.nohave || []).map(Number), by: x.by }]));
+      callingNow = pk.calling || [];
+      return before !== JSON.stringify([...picks.entries()]) + JSON.stringify(callingNow);
     }
 
     // ------------------------------------------------------------------
@@ -326,10 +350,26 @@ export default {
       const all = all1.filter((r) => (!tagFilter || r.tag === tagFilter) && (!srcFilter || (srcFilter === 'admin') === !!r.admin)
         && (!sheetFilter || (sheetFilter === 'app' ? !r.admin : sheetFilter === 'onorder' ? onOrderOld(r) : String(r.admin?.upload_id) === sheetFilter)));
       const onOrdHere = sheetFilter === 'onorder' ? 0 : all.filter((r) => onOrderOld(r)).length;
-      // default distributor = Admin's suggestion, else the one last used, but never the one that just bounced it
+      [dists, distTat] = await Promise.all([
+        sb.from('distributors').select('id, name, disc_pct, disc_approx, regular_only, priority, paused, paused_till, paused_reason').eq('active', true).order('name').then(check),
+        sb.rpc('distributor_tat', { p_warehouse_id: Number(whSel.value) }).then(check).catch(() => ({})),   // usual delivery time
+      ]);
+      const distById = new Map(dists.map((d) => [d.id, d]));
+      // ranked options for a medicine (cached until the qty changes: a scheme needs enough qty)
+      const rankCache = new Map();
+      const rankFor = (r) => {
+        if (!rankCache.has(r.item_id)) rankCache.set(r.item_id, rankOptions(optsOf[r.item_id], distById,
+          { qty: finalQty(r) || r.suggested, closing: r.closing, max: r.max_stock, type: r.admin?.sheet?.mt || r.grp }, picks.get(r.item_id)?.nohave || []));
+        return rankCache.get(r.item_id);
+      };
+      // distributor: chosen here > chosen by the team today > Admin's suggestion > best option > the one last used
+      // (never the one that just bounced it, never a paused one)
+      const okD = (id) => id && !pausedNow(distById.get(Number(id)));
       const distOf = (r) => distChoice.has(r.item_id) ? distChoice.get(r.item_id)
-        : r.admin?.distributor_id ? r.admin.distributor_id
-        : (r.bounced && r.usual_distributor_id === r.bounce_dist_id ? '' : (r.usual_distributor_id ?? ''));
+        : picks.get(r.item_id)?.d ? picks.get(r.item_id).d
+        : okD(r.admin?.distributor_id) ? r.admin.distributor_id
+        : rankFor(r).list[0]?.id ? rankFor(r).list[0].id
+        : (r.bounced && r.usual_distributor_id === r.bounce_dist_id) || !okD(r.usual_distributor_id) ? '' : r.usual_distributor_id;
       const inGrp = all.filter((r) => !grpFilter.size || grpFilter.has(grpKey(r.grp)));
       const distCounts = new Map();
       inGrp.forEach((r) => { const d = String(distOf(r) || 'none'); distCounts.set(d, (distCounts.get(d) || 0) + 1); });
@@ -339,12 +379,130 @@ export default {
       const grpCounts = {};
       all.forEach((r) => { const k = grpKey(r.grp); grpCounts[k] = (grpCounts[k] || 0) + 1; });
       const leftOut = rows.filter((r) => r.orderedToday && r.suggested === 0 && !extra.has(r.item_id));
-      [dists, distTat] = await Promise.all([
-        sb.from('distributors').select('id, name').eq('active', true).order('name').then(check),
-        sb.rpc('distributor_tat', { p_warehouse_id: Number(whSel.value) }).then(check).catch(() => ({})),   // usual delivery time
-      ]);
-      const distOpts = (sel) => `<option value="">Choose…</option>${dists.map((d) => `<option value="${d.id}" ${String(d.id) === String(sel ?? '') ? 'selected' : ''}>${esc(d.name)}${distTat[d.id] ? ` · avg ${fmtH(distTat[d.id].hours)}` : ''}</option>`).join('')}${canPlace ? '<option value="new">+ Add distributor…</option>' : ''}`;
+      const distOpts = (sel) => `<option value="">Choose…</option>${dists.map((d) => `<option value="${d.id}" ${String(d.id) === String(sel ?? '') ? 'selected' : ''}>${esc(d.name)}${pausedNow(d) ? ' · paused' : ''}${distTat[d.id] ? ` · avg ${fmtH(distTat[d.id].hours)}` : ''}</option>`).join('')}${canPlace ? '<option value="new">+ Add distributor…</option>' : ''}`;
       const dn = (id) => dists.find((d) => String(d.id) === String(id))?.name || 'Unknown distributor';
+      const SHOW_OPTS = 4;
+      const whereBox = (r) => {
+        const rk = rankFor(r), cur = String(distOf(r) || ''), L = rk.list;
+        const shownL = L.slice(0, SHOW_OPTS);
+        if (cur && !shownL.some((o) => String(o.id) === cur)) { const c = L.find((o) => String(o.id) === cur); if (c) shownL.push(c); }
+        const best = L[0];
+        return `<div class="dopts">${shownL.map((o) => `<button type="button" class="dopt ${String(o.id) === cur ? 'on' : ''}" data-d="${o.id}" title="${o.auto ? 'Matched by name — not checked by the team yet' : ''}${o.listDate ? ` · list ${fmtDate(o.listDate)}` : ''}">
+            <span class="dn">${esc(o.name)}</span><span class="doff ${o === best && L.length > 1 && o.off !== null ? 'best' : ''}">${esc(offText(o))}${o === best && L.length > 1 && o.off !== null ? ' · best' : ''}</span>
+            <span class="ddet">${esc(detailText(o))}</span></button>`).join('')}
+          ${L.length > shownL.length ? `<div class="small muted">+${L.length - shownL.length} more — see the dropdown</div>` : ''}
+          ${!L.length ? `<div class="small warn-text">Not in any distributor list · <a href="#" class="rsk">Retailer Shakti</a>${r.usual_distributor_id ? ` · last bought from ${esc(dn(r.usual_distributor_id))}` : r.last_order_distributor ? ` · last ordered from ${esc(r.last_order_distributor)}` : ''}</div>` : ''}
+          ${callingDist && cur === String(callingDist) && canPlace ? `<button type="button" class="linkbtn nohave" data-d="${cur}">✗ ${esc(dn(cur))} doesn't have</button>` : ''}
+          ${rk.noHave.length ? `<div class="small muted">Said no today: ${esc(rk.noHave.join(', '))}</div>` : ''}
+          ${rk.paused.length ? `<div class="small muted">${rk.paused.map((d) => `${esc(d.name)} hidden — paused (${esc(pauseLabel(d))})`).join(' · ')}</div>` : ''}
+          ${rk.regHidden ? `<div class="small muted">${rk.regHidden} regular-only distributor${rk.regHidden > 1 ? 's' : ''} hidden (${esc(r.admin?.sheet?.mt || r.grp || 'not a regular item')})</div>` : ''}</div>`;
+      };
+      // save the choice for the whole team (today); much cheaper option skipped → ask why
+      const persistPick = (r, d, extraArgs = {}) => sb.rpc('order_pick_set', { p_warehouse_id: Number(whSel.value), p_item_id: r.item_id, p_distributor_id: d ? Number(d) : null, ...extraArgs })
+        .then(({ error }) => { if (error) toast(error.message, 'error'); });
+      async function choose(r, d, { undo = false } = {}) {
+        const prev = String(distOf(r) || ''), rk = rankFor(r), best = rk.list[0], po = rk.list.find((o) => String(o.id) === String(d));
+        let reason = null;
+        if (!undo && best && po && best !== po && best.off !== null && !best.atLeast && po.off !== null && best.off - po.off > 5) {
+          let pickR = '';
+          const onR = (e) => { if (e.target.id === 'skR') pickR = e.target.value; if (e.target.id === 'skO') pickR = `Other: ${e.target.value}`; };
+          document.addEventListener('change', onR); document.addEventListener('input', onR);
+          const ok = await confirmBox({ title: 'Cheaper option skipped — why?', ok: `Choose ${po.name}`,
+            html: `<p><b>${esc(r.name)}</b>: ${esc(best.name)} gives <b>${esc(offText(best))}</b>, ${esc(po.name)} gives ${esc(offText(po))}.</p>
+              <label class="field"><span>Reason</span><select id="skR"><option value="">Choose…</option>${['No stock', 'Scheme over', 'Not answering', 'Urgent', 'Rate changed'].map((x) => `<option>${x}</option>`).join('')}</select></label>
+              <label class="field"><span>Other reason</span><input id="skO" placeholder="optional"></label>` });
+          document.removeEventListener('change', onR); document.removeEventListener('input', onR);
+          if (!ok) { paint(); return; }
+          if (!pickR.trim() || pickR === 'Other: ') { toast('Choose a reason', 'error'); paint(); return; }
+          reason = pickR;
+        }
+        distChoice.set(r.item_id, d ? Number(d) : '');
+        picks.set(r.item_id, { ...(picks.get(r.item_id) || { nohave: [] }), d: d ? Number(d) : null });
+        persistPick(r, d, reason ? { p_reason: reason, p_best_id: best.id, p_best_off: best.off, p_pick_off: po.off } : {});
+        if (distFilter && prev === distFilter && String(d) !== distFilter) {
+          toast(`${r.name} moved to ${dn(d)}`, 'ok', { label: 'Undo', fn: () => choose(r, prev, { undo: true }) });
+          drawOrder(view);
+        } else if (undo) drawOrder(view); else { paint(); summary(); }
+      }
+      // "Star doesn't have": goes to the next best option
+      async function noHave(r, d) {
+        const rest = rankFor(r).list.filter((o) => String(o.id) !== String(d));
+        const next = rest[0]?.id || '';
+        const pk = picks.get(r.item_id) || { nohave: [] };
+        picks.set(r.item_id, { ...pk, d: next || null, nohave: [...new Set([...(pk.nohave || []), Number(d)])] });
+        distChoice.set(r.item_id, next);
+        rankCache.delete(r.item_id);
+        persistPick(r, next, { p_nohave: Number(d) });
+        toast(next ? `${r.name}: ${dn(d)} doesn't have — moved to ${dn(next)}` : `${r.name}: ${dn(d)} doesn't have — no other list has it`, 'ok');
+        drawOrder(view);
+      }
+      // call lists: one chip per distributor (Calling now)
+      const drawCalls = () => {
+        const box = $('#calls', view); if (!box) return;
+        const others = new Map(callingNow.filter((c) => !c.mine).map((c) => [String(c.d), c]));
+        const ent = [...distCounts.entries()].filter(([d]) => d !== 'none')
+          .sort((a, b) => (distById.get(Number(a[0]))?.priority ?? 999) - (distById.get(Number(b[0]))?.priority ?? 999) || b[1] - a[1] || dn(a[0]).localeCompare(dn(b[0])));
+        box.innerHTML = `<span class="small muted">Call lists:</span>
+          <button class="chip ${distFilter ? '' : 'on'}" data-cd="">All <span>${fmtNum(inGrp.length)}</span></button>
+          ${ent.map(([d, n]) => `<button class="chip ${distFilter === d ? 'on' : ''}" data-cd="${d}">${esc(dn(d))} <span>${fmtNum(n)}</span>${others.has(d) ? `<em class="calling-by">📞 ${esc(others.get(d).by || '')}</em>` : ''}</button>`).join('')}
+          ${distCounts.get('none') ? `<button class="chip ${distFilter === 'none' ? 'on' : ''}" data-cd="none">No distributor yet <span>${fmtNum(distCounts.get('none'))}</span></button>` : ''}`;
+        $$('.chip[data-cd]', box).forEach((b) => (b.onclick = () => setCalling(b.dataset.cd)));
+      };
+      // chip (filter = true): show only his list and call him. "Calling now" dropdown (filter = false): call him, list unchanged.
+      async function setCalling(d, { filter = true } = {}) {
+        if (filter) distFilter = d || '';
+        if (!canPlace || !d || d === 'none') {
+          if (!filter || !d) {   // stop calling only from the dropdown; "All" keeps the call going
+            if (!filter && callingDist) { callingDist = ''; sb.rpc('work_switch_end', { p_kind: 'ordering', p_end: 'cancelled' }).then(() => {}, () => {}); sb.rpc('order_calling_set', { p_warehouse_id: Number(whSel.value), p_distributor_id: null }).then(() => {}, () => {}); }
+          }
+          return filter ? drawOrder(view) : (drawCallbar(), $('#callD', view)?.classList.add('empty'));
+        }
+        if (String(d) === String(callingDist)) return filter ? drawOrder(view) : undefined;
+        const { data: other } = await sb.rpc('order_calling_set', { p_warehouse_id: Number(whSel.value), p_distributor_id: Number(d) });
+        if (other?.by && !(await confirmBox({ title: `${other.by} is calling ${dn(d)}`, ok: 'Call anyway', cancel: 'Leave it',
+          html: `<p><b>${esc(other.by)}</b> opened ${esc(dn(d))}'s list at ${fmtDateTime(other.at).split(', ')[1] || ''}. Calling again may order the same medicines twice.</p>` }))) {
+          sb.rpc('order_calling_set', { p_warehouse_id: Number(whSel.value), p_distributor_id: callingDist ? Number(callingDist) : null }).then(() => {}, () => {});
+          if (filter) { distFilter = ''; drawOrder(view); } else if ($('#callD', view)) $('#callD', view).value = callingDist;
+          return;
+        }
+        callingDist = d;
+        sb.rpc('work_switch', { p_kind: 'ordering', p_label: dn(d) }).then(() => {}, () => {});
+        if (callingVia) methodChoice.set(String(d), { ...(methodChoice.get(String(d)) || {}), m: callingVia });
+        if (filter) drawOrder(view); else { $('#callD', view)?.classList.remove('empty'); drawCallbar(); }
+      }
+      // distributor lists of today: fresh / old / none / paused
+      const drawLists = () => {
+        const box = $('#lists', view); if (!box) return;
+        const st = new Map(listStat.map((s) => [s.distributor_id, s]));
+        const track = dists.filter((d) => st.has(d.id) || d.priority != null).sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999) || a.name.localeCompare(b.name));
+        if (!track.length) { box.innerHTML = ''; return; }
+        const today = todayISO();
+        const ageOf = (s) => (s?.list_date || s?.uploaded_at ? Math.round((Date.parse(today) - Date.parse(String(s.list_date || s.uploaded_at).slice(0, 10))) / 864e5) : null);
+        const fresh = track.filter((d) => !pausedNow(d) && ageOf(st.get(d.id)) !== null && ageOf(st.get(d.id)) <= 1).length;
+        box.innerHTML = `<div class="dlists"><b>Distributor lists:</b> ${fresh} of ${track.filter((d) => !pausedNow(d)).length} fresh
+          ${track.map((d) => { const s = st.get(d.id), a = ageOf(s), p = pausedNow(d);
+            const c = p ? 'grey' : a === null ? 'red' : a <= 1 ? 'green' : a <= 2 ? 'amber' : 'red';
+            return `<span class="dl ${c}" title="${p ? `Paused: ${esc(pauseLabel(d))}` : s ? `List of ${fmtDate(s.list_date || s.uploaded_at)}` : 'No list uploaded'}"><i></i>${esc(d.name)}${p ? ' · paused' : a === null ? ' · no list' : a > 1 ? ` · ${a} days old` : ''}</span>`; }).join('')}
+          ${isRole('admin', 'purchase', 'manager') ? ' <a href="#/distlists" class="small">Upload a list</a>' : ''}</div>`;
+      };
+      // calling one distributor: fill the suggested qty for his whole list and place
+      const drawCallbar = () => {
+        const box = $('#callbar', view); if (!box) return;
+        if (!canPlace || !callingDist) { box.innerHTML = ''; return; }
+        const mine = inGrp.filter((r) => String(distOf(r)) === String(callingDist));
+        box.innerHTML = `<div class="note callbar">📞 Calling <b>${esc(dn(callingDist))}</b> — ${fmtNum(mine.length)} medicine(s) on his list. Type the qty he gives (any line you type goes to him), tap another distributor on a line to move it,
+          or ${mine.length ? `<button class="btn primary small" id="ordAll">✔ Ordered from ${esc(dn(callingDist))} — use suggested qty</button>` : ''}
+          ${distFilter !== String(callingDist) ? `<button class="btn ghost small" id="onlyHis">Show only his list</button>` : ''}</div>`;
+        if ($('#onlyHis', box)) $('#onlyHis', box).onclick = () => { distFilter = String(callingDist); drawOrder(view); };
+        if ($('#ordAll', box)) $('#ordAll', box).onclick = () => {
+          let n = 0;
+          mine.forEach((r) => { if (!r.blocked && !(finalQty(r) > 0) && Number(r.suggested) > 0) { qtyEdits.set(r.item_id, Number(r.suggested)); distChoice.set(r.item_id, Number(callingDist)); n++; } });
+          if (!mine.some((r) => finalQty(r) > 0)) return toast('Nothing to order in this list', 'error');
+          paint(); summary();
+          if (n) toast(`Suggested qty filled for ${n} medicine(s)`);
+          $('#place', view)?.click();
+        };
+      };
       view.innerHTML = `
         <div class="chips tags" id="tagf">
           <button class="chip ${tagFilter ? '' : 'on'}" data-tag="">All <span>${fmtNum(all1.length)}</span></button>
@@ -365,14 +523,11 @@ export default {
             <option value="">All sheets</option><option value="app" ${sheetFilter === 'app' ? 'selected' : ''}>App suggestions only</option>
             ${onOrdN ? `<option value="onorder" ${sheetFilter === 'onorder' ? 'selected' : ''}>🟠 Already on order (${fmtNum(onOrdN)})</option>` : ''}
             ${sheets.map((x) => `<option value="${x.id}" ${sheetFilter === String(x.id) ? 'selected' : ''}>${esc(x.no || 'Sheet')} · ${fmtDateTime(x.at)} · ${fmtNum(x.n)} left</option>`).join('')}</select>` : ''}
-          <select id="distF" class="${distFilter ? 'set' : ''}" title="Show only the medicines set to this distributor (Admin's suggestion or the one chosen on the line)">
-            <option value="">All distributors (${fmtNum(inGrp.length)})</option>
-            ${[...distCounts.entries()].filter(([d]) => d !== 'none').sort((a, b) => b[1] - a[1] || dn(a[0]).localeCompare(dn(b[0])))
-              .map(([d, n]) => `<option value="${d}" ${distFilter === d ? 'selected' : ''}>${esc(dn(d))} (${fmtNum(n)})</option>`).join('')}
-            ${distCounts.get('none') ? `<option value="none" ${distFilter === 'none' ? 'selected' : ''}>No distributor yet (${fmtNum(distCounts.get('none'))})</option>` : ''}
-          </select>
           ${Object.values(attr).some(Boolean) || distFilter ? '<button class="btn ghost small" id="clrA">Clear filters</button>' : ''}
         </div>
+        <div id="lists"></div>
+        <div class="chips calls" id="calls"></div>
+        <div id="callbar"></div>
         <div class="row">
           <input type="search" id="q" placeholder="Search in this list…">
           <div class="add-box"><input type="search" id="addq" placeholder="+ Add another medicine…" autocomplete="off"><div id="addres" class="add-res"></div></div>
@@ -415,7 +570,7 @@ export default {
             <td class="num sugg">${r.suggested ? fmtNum(r.suggested) : '<span class="muted">—</span>'}</td>
             <td class="num"><input type="number" class="qty" min="0" step="1" inputmode="numeric" value="${q > 0 ? q : ''}" placeholder="—" ${r.blocked ? 'disabled title="Blocked by Admin"' : ''}><div class="qnote small">${esc(qn)}</div></td>
             ${canPlace ? `<td><select class="dist ${distOf(r) ? '' : 'empty'}">${distOpts(distOf(r))}</select>${r.admin?.distributor_id ? (String(distOf(r)) === String(r.admin.distributor_id)
-              ? '<div class="small muted">Admin suggested</div>' : `<div class="small warn-text">changed · Admin suggested ${esc(distName0(r.admin.distributor_id))}</div>`) : ''}</td>` : ''}
+              ? '<div class="small muted">Admin suggested</div>' : `<div class="small warn-text">changed · Admin suggested ${esc(distName0(r.admin.distributor_id))}</div>`) : ''}${whereBox(r)}</td>` : ''}
             ${M ? `<td class="num">${r.shelfDays === null || r.shelfDays === 999 ? '—' : fmtNum(r.shelfDays)}</td>` : ''}
             <td class="num">${fmtNum(r.qty_7, 2)}</td><td class="num">${fmtNum(r.qty_30, 2)}</td><td class="num">${fmtNum(r.qty_60, 2)}</td>
             ${M ? `<td class="num">${fmtNum(r.qty_90, 2)}</td>` : ''}<td class="nowrap">${fmtDate(r.last_sold)}</td></tr>`; }).join('');
@@ -427,8 +582,9 @@ export default {
             const v = Math.max(Math.round(Number(inp.value) || 0), 0);
             if (v > 0) {
               qtyEdits.set(id, v);
-              if (callingDist) { distChoice.set(id, Number(callingDist)); const sel = tr.querySelector('select.dist'); if (sel) { sel.value = String(callingDist); sel.classList.remove('empty'); } }
+              if (callingDist && String(distOf(r)) !== String(callingDist)) { distChoice.set(id, Number(callingDist)); persistPick(r, callingDist); const sel = tr.querySelector('select.dist'); if (sel) { sel.value = String(callingDist); sel.classList.remove('empty'); } }
             } else qtyEdits.delete(id);
+            rankCache.delete(id);
             const [qc, qn] = qtyNote(r, v);
             tr.classList.toggle('typed', v > 0); tr.classList.toggle('qwarn', qc === 'qwarn'); tr.classList.toggle('qdiff', qc === 'qdiff');
             tr.querySelector('.qnote').textContent = qn;
@@ -438,6 +594,14 @@ export default {
           inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); const all = $$('input.qty:not([disabled])', view), i = all.indexOf(inp); (all[i + 1] || inp).focus(); all[i + 1]?.select(); } };
         });
         $$('button.mshort', view).forEach((b) => (b.onclick = () => markShort(rows.find((x) => x.item_id === Number(b.closest('tr').dataset.id)))));
+        $$('button.dopt', view).forEach((b) => (b.onclick = () => choose(rows.find((x) => x.item_id === Number(b.closest('tr').dataset.id)), b.dataset.d)));
+        $$('button.nohave', view).forEach((b) => (b.onclick = () => noHave(rows.find((x) => x.item_id === Number(b.closest('tr').dataset.id)), b.dataset.d)));
+        $$('a.rsk', view).forEach((a) => (a.onclick = (e) => {
+          e.preventDefault();
+          const r = rows.find((x) => x.item_id === Number(a.closest('tr').dataset.id));
+          navigator.clipboard?.writeText(r.name).then(() => toast(`"${r.name}" copied — paste it in Retailer Shakti's search`), () => {});
+          window.open('https://retailershakti.com/', '_blank', 'noopener');
+        }));
         $$('button.arm', view).forEach((b) => (b.onclick = async () => {
           const r = rows.find((x) => x.item_id === Number(b.closest('tr').dataset.id));
           try { await sb.rpc('remove_admin_lines', { p_warehouse_id: Number(whSel.value), p_ids: [r.admin.id] }).then(check); toast('Admin line removed'); load(); }
@@ -456,7 +620,10 @@ export default {
             distChoice.set(id, d.id); paint(); summary(); return;
           }
           distChoice.set(id, sel.value ? Number(sel.value) : '');
+          persistPick(rows.find((x) => x.item_id === id), sel.value);
           sel.classList.toggle('empty', !sel.value); summary();
+          if (distFilter) { drawOrder(view); return; }
+          { const tr0 = sel.closest('tr'), r0 = rows.find((x) => x.item_id === id), box0 = tr0.querySelector('.dopts'); if (box0) { box0.outerHTML = whereBox(r0); $$('button.dopt', tr0).forEach((b) => (b.onclick = () => choose(r0, b.dataset.d))); } }
           const r = rows.find((x) => x.item_id === id), note = sel.parentElement.querySelector('div');
           if (r?.admin?.distributor_id && note) {
             const same = String(sel.value) === String(r.admin.distributor_id);
@@ -493,7 +660,6 @@ export default {
       $('#q', view).oninput = paint;
       $$('#attrs select', view).forEach((sel) => (sel.onchange = () => { attr[sel.dataset.k] = sel.value; drawOrder(view); }));
       if ($('#clrA', view)) $('#clrA', view).onclick = () => { Object.keys(attr).forEach((k) => (attr[k] = '')); distFilter = ''; drawOrder(view); };
-      $('#distF', view).onchange = (e) => { distFilter = e.target.value; drawOrder(view); };
       if ($('#sheetF', view)) $('#sheetF', view).onchange = (e) => { sheetFilter = e.target.value; drawOrder(view); };
       if ($('#onoShow', view)) $('#onoShow', view).onclick = (e) => { e.preventDefault(); sheetFilter = 'onorder'; drawOrder(view); };
       $$('#tagf .chip[data-tag]', view).forEach((b) => (b.onclick = () => { tagFilter = b.dataset.tag; drawOrder(view); }));
@@ -528,12 +694,8 @@ export default {
       if (canPlace) {
         if ($('#callD', view)) $('#callD', view).onchange = async (e) => {
           if (e.target.value === 'new') { const d = await addDistributor(); if (!d) { e.target.value = callingDist; return; } callingDist = String(d.id); drawOrder(view); return; }
-          callingDist = e.target.value; e.target.classList.toggle('empty', !callingDist);
-          // time spent placing this order (shows in Team time); pauses any running warehouse task
-          if (callingDist) sb.rpc('work_switch', { p_kind: 'ordering', p_label: dn(callingDist) }).then(() => {}, () => {});
-          else sb.rpc('work_switch_end', { p_kind: 'ordering', p_end: 'cancelled' }).then(() => {}, () => {});
-          if (callingDist && callingVia) methodChoice.set(String(callingDist), { ...(methodChoice.get(String(callingDist)) || {}), m: callingVia });
-          $('#q', view)?.focus();
+          // same as tapping the distributor's call list: shows only his medicines; time counts in Team time
+          setCalling(e.target.value, { filter: false });
         };
         if ($('#callVia', view)) $('#callVia', view).onchange = (e) => {
           callingVia = e.target.value;
@@ -703,6 +865,7 @@ export default {
             const placed = [...groups].map(([d, lines]) => { const x = deliv.get(String(d)), pl = pilots.find((p) => p.id === x.pilot);
               return { d, lines, no: noOf[String(d)] || '', sheet: sheetFor(when, distName(d), lines, noOf[String(d)]), pilot: x.delivery === 'pilot' ? pl : null, morning: x.morning, eta: x.eta }; });
             extra.clear(); qtyEdits.clear(); unticked.clear(); userTicked.clear(); distChoice.clear(); methodChoice.clear(); delivChoice.clear();
+            if (callingDist) { callingDist = ''; distFilter = ''; sb.rpc('order_calling_set', { p_warehouse_id: Number(whSel.value), p_distributor_id: null }).then(() => {}, () => {}); }
             showPlaced(placed, when, res.length);
             sb.rpc('work_switch_end', { p_kind: 'ordering', p_end: 'placed' }).then(async ({ data }) => {
               const p = (data || [])[0];
@@ -714,7 +877,14 @@ export default {
           } catch (e) { toast(e.message, 'error'); $('#place', view).disabled = false; }
         };
       }
-      paint(); summary();
+      paint(); summary(); drawLists(); drawCalls(); drawCallbar();
+      // other people's choices / calls: refresh every minute while the Order Sheet is open
+      clearInterval(pollT);
+      pollT = setInterval(async () => {
+        if (!document.body.contains(view) || tab !== 'order') { clearInterval(pollT); return; }
+        const pk = await sb.rpc('order_picks_get', { p_warehouse_id: Number(whSel.value) }).then(check).catch(() => null);
+        if (setPicks(pk) && !document.activeElement?.matches?.('input, select, textarea')) drawOrder(view);
+      }, 60000);
     }
 
     // after placing: one Excel per distributor, downloaded by button
@@ -783,10 +953,25 @@ export default {
         let parsed;
         try { parsed = await readExcel(file, 'adminorder'); }
         catch (err) { work.innerHTML = `<div class="note error">${esc(err.message)}</div>`; return; }
+        // one sheet per area: pick the sheet for this warehouse ("GC" = Gaur City), else ask
+        const all = parsed.sheets?.length ? parsed.sheets : [parsed];
+        if (all.length > 1) {
+          const nm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+          const wn = nm(warehouseName(whSel.value)), wi = wn.split(' ').map((w) => w[0]).join(''), wc = wn.replace(/ /g, '');
+          const fits = all.filter((s) => { const sn = nm(s.sheet), sc = sn.replace(/ /g, ''); return sc && (sc === wc || sc === wi || wc.includes(sc) || sc.includes(wc)); });
+          const pre = fits.length === 1 ? fits[0] : null;
+          const chosen = await new Promise((res) => {
+            work.innerHTML = `<div class="note"><b>This file has ${all.length} sheets.</b> Which one is for <b>${esc(warehouseName(whSel.value))}</b>?
+              <div class="row" style="margin-top:6px"><select id="aoSh"><option value="">Choose the sheet…</option>${all.map((s, i) => `<option value="${i}" ${s === pre ? 'selected' : ''}>${esc(s.sheet)} · ${fmtNum(s.rows.length)} to order</option>`).join('')}</select>
+              <button class="btn primary small" id="aoShGo">Use this sheet</button></div></div>`;
+            $('#aoShGo', work).onclick = () => { const v = $('#aoSh', work).value; if (v === '') { toast('Choose the sheet', 'error'); return; } res(all[Number(v)]); };
+          });
+          parsed = chosen;
+        }
         const tags = {}; parsed.rows.forEach((x) => { const k = x.t || '(app decides)'; tags[k] = (tags[k] || 0) + 1; });
         work.innerHTML = `<div class="kv"><div><span>Sheet</span><b>${esc(parsed.sheet)}</b></div><div><span>Medicines</span><b>${fmtNum(parsed.rows.length)}</b></div>
             <div><span>Strips</span><b>${fmtNum(parsed.rows.reduce((t, x) => t + x.q, 0))}</b></div></div>
-          <p class="small">Other columns found: <b>${parsed.found.length ? parsed.found.map((f) => ({ tag: 'Tag', dist: 'Distributor Suggested', note: 'Note', closing: 'Closing Stock', min: 'Min', max: 'Max', s7: '7 Days Sale', s15: '15 Days Sale', s30: '30 Days Sale' })[f]).join(', ') : 'none'}</b>
+          <p class="small">Other columns found: <b>${parsed.found.length ? parsed.found.map((f) => ({ tag: 'Tag', dist: 'Distributor Suggested', note: 'Note', closing: 'Closing Stock', mt: 'Med Type', min: 'Min', max: 'Max', s7: '7 Days Sale', s15: '15 Days Sale', s30: '30 Days Sale' })[f]).join(', ') : 'none'}</b>
             · Tags: ${Object.entries(tags).map(([k, n]) => `${esc(k)} ${n}`).join(', ')}</p>
           ${parsed.skipped ? `<p class="small muted">${fmtNum(parsed.skipped)} line(s) with Qty to Order 0 or blank skipped.</p>` : ''}
           <div id="aoOld"></div>

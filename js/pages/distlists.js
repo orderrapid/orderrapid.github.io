@@ -3,6 +3,7 @@
 import { sb, check, role } from '../db.js';
 import { esc, $, $$, toast, confirmBox, promptBox, fmtDate, fmtDateTime, fmtNum, readExcel, downloadExcel } from '../ui.js';
 import { readDistPdf } from '../pdflist.js';
+import { drawDistSettings } from './distsettings.js';
 
 const PAGE = 50;
 const FILTERS = [['tomap', 'To map'], ['strong', 'Sure suggestions'], ['likely', 'Suggestions to check'], ['nosugg', 'No suggestion'],
@@ -20,6 +21,10 @@ export default {
 
     el.innerHTML = `
       <h1>Distributor lists</h1>
+      <div class="card">
+        <h3 style="margin-top:0">Distributors — discount, priority, pause</h3>
+        <div id="dset"></div>
+      </div>
       <div class="card">
         <h3 style="margin-top:0">Lists uploaded</h3>
         <div id="st"><div class="loading">Loading…</div></div>
@@ -72,6 +77,7 @@ export default {
       </div>`;
 
     const dsel = $('#dsel', el);
+    drawDistSettings($('#dset', el), { isAdmin });
 
     async function loadStatus() {
       [dists, status] = await Promise.all([
@@ -127,6 +133,7 @@ export default {
           <div><span>Medicines</span><b>${fmtNum(parsed.rows.length)}</b></div>
           <div><span>Companies</span><b>${fmtNum(parsed.companies)}</b></div>
           <div><span>Type</span><b>${parsed.hasStock ? `Stock list (${fmtNum(withQty)} with qty)` : 'Product list (no stock qty)'}</b></div>
+          ${parsed.hasScheme ? `<div><span>Schemes</span><b>${fmtNum(parsed.rows.filter((x) => x.s).length)}</b></div>` : ''}
         </div>
         <div class="filters"><label class="small">Date of the list <input type="date" id="ldate" value="${parsed.date || ''}"></label>
           <span class="small muted">${parsed.date ? 'read from the file' : 'not in the file — please fill it in'}</span></div>
@@ -140,10 +147,22 @@ export default {
       $('#save', work).onclick = async (e) => {
         e.target.disabled = true; e.target.textContent = 'Saving…';
         try {
-          const r = await sb.rpc('import_dist_list', { p_distributor_id: Number(dsel.value), p_list_date: $('#ldate', work).value || null,
-            p_has_stock: parsed.hasStock, p_file: file.name, p_format: parsed.format, p_rows: parsed.rows }).then(check);
-          work.innerHTML = `<div class="note ok">Saved ${fmtNum(r.rows)} medicines (${fmtNum(r.new)} new).
-            ${r.to_map ? `${fmtNum(r.to_map)} still to map, ${fmtNum(r.strong)} with a sure suggestion.` : 'Everything is mapped.'}</div>`;
+          // big lists (Neelkanth ~48,000) go in parts, then the app matches new medicines in small batches
+          const PART = 8000, did = Number(dsel.value), N = parsed.rows.length;
+          let r = null, saved = 0, fresh = 0;
+          for (let i = 0; i < N; i += PART) {
+            e.target.textContent = `Saving… ${fmtNum(Math.min(i + PART, N))} of ${fmtNum(N)}`;
+            r = await sb.rpc('import_dist_list', { p_distributor_id: did, p_list_date: $('#ldate', work).value || null,
+              p_has_stock: parsed.hasStock, p_file: file.name, p_format: parsed.format, p_rows: parsed.rows.slice(i, i + PART), p_upload_id: r?.upload_id ?? null }).then(check);
+            saved += r.rows; fresh += r.new;
+          }
+          let s = await sb.rpc('dist_suggest_next', { p_distributor_id: did }).then(check);
+          while (s.left > 0) {
+            e.target.textContent = `Matching new medicines to our items… ${fmtNum(s.left)} left`;
+            s = await sb.rpc('dist_suggest_next', { p_distributor_id: did }).then(check);
+          }
+          work.innerHTML = `<div class="note ok">Saved ${fmtNum(saved)} medicines (${fmtNum(fresh)} new).
+            ${s.to_map ? `${fmtNum(s.to_map)} still to map, ${fmtNum(s.strong)} with a sure suggestion.` : 'Everything is mapped.'}</div>`;
           await loadStatus();
           openMap(Number(dsel.value));
         } catch (err) { e.target.disabled = false; e.target.textContent = 'Save list'; toast(err.message, 'error'); }
