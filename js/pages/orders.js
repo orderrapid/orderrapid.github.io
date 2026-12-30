@@ -75,7 +75,7 @@ export default {
     const delivChoice = new Map();  // distributor_id -> { eta: same|next, delivery, pilot, morning }
     let callingDist = '', callingVia = '';  // Order Sheet: the distributor being called now (typed qty goes to him)
     // where to buy: options from the distributor lists, the team's shared choices for today, who is calling whom
-    let optsOf = {}, picks = new Map(), callingNow = [], listStat = [], pollT = null;
+    let optsOf = {}, picks = new Map(), callingNow = [], listStat = [], pollT = null, canDup = false;
     const dupOk = new Set();   // "Order anyway" on a duplicate warning (this visit)
     try { more = localStorage.getItem('orderMoreCols') === '1'; } catch { /* ignore */ }
 
@@ -220,7 +220,8 @@ export default {
         ids.length ? sb.rpc('order_dist_options', { p_item_ids: ids }).then(check).catch(() => ({})) : {},
         sb.rpc('order_picks_get', { p_warehouse_id: Number(wh) }).then(check).catch(() => null),
         sb.rpc('dist_list_status').then(check).catch(() => []),
-      ]);
+        sb.rpc('dup_checkers').then(check).catch(() => null),
+      ]).then((a) => { canDup = !!a[3]?.me; return a; });
       optsOf = op || {}; listStat = ls || [];
       setPicks(pk);
     }
@@ -263,7 +264,7 @@ export default {
       ? `<div class="today-note">Ordered today ${fmtDateTime(r.last_order_at).split(', ')[1] || ''} – ${fmtNum(r.today_qty, 2)} strips${r.last_order_by ? ` (${esc(r.last_order_by)})` : ''}${r.last_order_distributor ? `, ${esc(r.last_order_distributor)}` : ''}${r.last_order_no ? ` · ${esc(r.last_order_no)}` : ''} · ${r.last_received ? 'received' : 'on order'}</div>` : '';
     const dupNote = (r) => {
       const same = r.dupWith.filter((d) => d.status === 'same'), maybe = r.dupWith.filter((d) => d.status !== 'same');
-      const canDecide = isRole('admin', 'manager', 'purchase');
+      const canDecide = canDup;   // Admin + the people Admin chose (Item master → Duplicates)
       const st = (d) => (d.qty === null || d.qty === undefined ? '' : Number(d.qty) > 0 ? ` — <b>${fmtNum(d.qty)} in stock</b>` : ' — 0 in stock');
       let h = '';
       if (same.length) h += `<div class="dup-note sure">⚠️ <b>Same medicine as</b> ${same.map((d) => `${esc(d.name)} <span class="muted">${esc(d.pack || '')}</span>${st(d)}`).join(', ')}

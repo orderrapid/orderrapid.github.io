@@ -8,7 +8,8 @@ const WHY = { pack: 'Same medicine, different pack', name: 'Name almost the same
 const SHOW = 100;
 
 export async function showDups(view) {
-  const canDo = isRole('admin', 'manager', 'purchase');
+  const canUpload = isRole('admin', 'manager', 'purchase');
+  let canDo = false;   // Same / Different: Admin + the people Admin chose
   let wh = localStorage.getItem('dupWh') || String(state.warehouses[0]?.id || '');
   let status = 'new', q = '', shown = SHOW, list = [];
 
@@ -18,9 +19,10 @@ export async function showDups(view) {
       Tap <b>✔ Same</b> or <b>✗ Different</b> once — it counts for every area. The Order Sheet then warns, and for a confirmed pair counts both stocks together.</p>
     <div class="filters">
       <label class="small">Area <select id="dwh">${state.warehouses.map((w) => `<option value="${w.id}" ${String(w.id) === wh ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
-      ${canDo ? `<label class="btn small">Upload area inventory<input type="file" id="dfile" accept=".csv,.xlsx,.xls" hidden></label>` : ''}
+      ${canUpload ? `<label class="btn small">Upload area inventory<input type="file" id="dfile" accept=".csv,.xlsx,.xls" hidden></label>` : ''}
       <span class="small muted" id="dlast"></span>
     </div>
+    <div id="dwho"></div>
     <div id="dwork"></div>
     <div class="chips" id="dchips"></div>
     <div class="row"><input type="search" id="dq" placeholder="Search medicine…"></div>
@@ -46,19 +48,20 @@ export async function showDups(view) {
     } catch (e) { $('#dlist', view).innerHTML = `<div class="note error">${esc(e.message)}</div>`; }
   }
 
-  const stock = (v) => (v === null || v === undefined ? '<span class="muted">not in this area</span>' : Number(v) > 0 ? `<b>${fmtNum(v)}</b> in stock` : '<span class="warn-text">0</span>');
+  const whName = () => state.warehouses.find((w) => String(w.id) === wh)?.name || 'this area';
+  const stock = (v) => (v === null || v === undefined ? `<span class="muted">not in ${esc(whName())}'s inventory</span>` : Number(v) > 0 ? `<b>${fmtNum(v)}</b> in stock` : '<span class="warn-text">0</span>');
   function draw() {
     const qq = q.trim().toLowerCase();
     const L = qq ? list.filter((x) => `${x.an} ${x.bn}`.toLowerCase().includes(qq)) : list;
     $('#dlist', view).innerHTML = L.length ? `
       <div class="scroll"><table class="tbl dups">
         <tr><th>Medicine 1</th><th>Medicine 2</th><th>Why</th><th>${status === 'new' ? 'Same medicine?' : 'Decided'}</th></tr>
-        ${L.slice(0, shown).map((x) => `<tr data-a="${x.a}" data-b="${x.b}" class="${x.risky ? 'risky' : ''}">
+        ${L.slice(0, shown).map((x, i, A) => `${status === 'new' && !x.both_here && (i === 0 || A[i - 1].both_here) ? `<tr class="sep"><td colspan="4">Below: the other medicine is not in ${esc(whName())}'s inventory (found in another area) — less urgent here</td></tr>` : ''}<tr data-a="${x.a}" data-b="${x.b}" class="${x.risky ? 'risky' : ''}">
           <td><b>${esc(x.an)}</b> <span class="muted small">${esc(x.ap || '')}</span><div class="small">${stock(x.aq)}</div></td>
           <td><b>${esc(x.bn)}</b> <span class="muted small">${esc(x.bp || '')}</span><div class="small">${stock(x.bq)}</div></td>
           <td class="small">${esc(WHY[x.kind] || '')}</td>
           <td class="nowrap">${status === 'new'
-            ? (canDo ? '<button class="btn small primary dsame">✔ Same</button> <button class="btn small ghost ddiff">✗ Different</button>' : '<span class="muted small">to check</span>')
+            ? (canDo ? '<button class="btn small primary dsame">✔ Same</button> <button class="btn small ghost ddiff">✗ Different</button>' : '<span class="muted small">to check (Admin chooses who can mark)</span>')
             : `<span class="small">${esc(x.decided_by || '')}${x.decided_at ? ` · ${fmtDateTime(x.decided_at)}` : ''}</span>${canDo ? ' <button class="linkbtn dundo">Undo</button>' : ''}`}</td></tr>`).join('')}
       </table></div>
       ${L.length > shown ? `<button class="btn ghost small" id="dmore">Show more (${fmtNum(L.length - shown)} left)</button>` : ''}`
@@ -106,5 +109,21 @@ export async function showDups(view) {
       status = 'new'; shown = SHOW; load();
     } catch (err) { work.innerHTML = `<div class="note error">${esc(err.message)}</div>`; }
   };
-  load();
+  // who can mark Same / Different (Admin chooses)
+  async function who() {
+    const r = await sb.rpc('dup_checkers').then(check).catch(() => ({ me: false }));
+    canDo = !!r.me;
+    const box = $('#dwho', view);
+    if (!r.people) { box.innerHTML = canDo ? '' : '<p class="small muted">You can see the list. Only Admin and the people Admin chose can mark Same / Different.</p>'; return; }
+    const on = r.people.filter((x) => x.on);
+    box.innerHTML = `<div class="filters"><span class="small">Who can mark Same / Different:</span>
+      <details class="whodd" id="dwhoDd"><summary>Admin${on.length ? ` + ${esc(on.map((x) => x.name).join(', '))}` : ' only'} ▾</summary>
+        <div class="whodd-list">${r.people.map((x) => `<label><input type="checkbox" data-u="${x.id}" ${x.on ? 'checked' : ''}> ${esc(x.name)} <span class="muted small">${esc(x.role)}</span></label>`).join('')}</div>
+      </details></div>`;
+    $$('#dwhoDd input', box).forEach((c) => (c.onchange = async () => {
+      try { await sb.rpc('set_dup_checker', { p_user: c.dataset.u, p_on: c.checked }).then(check); toast(c.checked ? 'Can now mark duplicates' : 'Removed'); const d = $('#dwhoDd', box); const open = d.open; await who(); if (open) $('#dwhoDd', box).open = true; }
+      catch (e) { toast(e.message, 'error'); c.checked = !c.checked; }
+    }));
+  }
+  who().then(load);
 }
