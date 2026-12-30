@@ -333,3 +333,9 @@ select.breason.empty, select.btype.empty { border-color: var(--warn); background
 .dup-note.sure { background: #fef2f2; color: #991b1b; }
 .dup-note .linkbtn { display: inline; font-size: 12px; margin-left: 6px; color: inherit; font-weight: 600; }
 .tbl.dups tr.risky td { background: #fff7ed; }
+.whodd { position: relative; display: inline-block; }
+.whodd summary { cursor: pointer; list-style: none; padding: 4px 10px; border: 1px solid #cfd8d6; border-radius: 8px; font-size: 13px; background: #fff; }
+.whodd-list { position: absolute; z-index: 60; background: #fff; border: 1px solid #cfd8d6; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); padding: 8px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 240px; margin-top: 4px; }
+.whodd-list label { display: flex; gap: 8px; align-items: center; white-space: nowrap; font-size: 13px; margin: 0; }
+.whodd-list input { width: auto; margin: 0; }
+.tbl.dups tr.sep td { background: #f3f4f6; color: #555; font-size: 12px; font-weight: 600; }
