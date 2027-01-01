@@ -101,6 +101,7 @@ export async function drawPlace(el) {
         <label class="field"><span>Invoice no / Order ID (optional)</span><input id="pi" value="${esc(S.invoice)}"></label>
         <label class="field"><span>Order via</span><select id="pv">${Object.entries(VIA).filter(([v]) => v !== 'whatsapp').map(([v, l]) => opt(v, l, S.via)).join('')}</select></label>
         <label class="field"><span>Delivery</span><select id="pd"><option value="">Choose…</option>
+          <option value="open" ${S.deliv === 'open' ? 'selected' : ''}>🆕 Delivery boys pick themselves (recommended)</option>
           ${pilots.map((p) => `<option value="p:${p.id}" ${S.deliv === 'pilot' && String(S.pilot) === String(p.id) ? 'selected' : ''}>Delivery boy: ${esc(p.name)}</option>`).join('')}
           <option value="porter" ${S.deliv === 'porter' ? 'selected' : ''}>Porter</option>
           <option value="direct" ${S.deliv === 'direct' ? 'selected' : ''}>Distributor delivers directly</option></select></label>
@@ -112,7 +113,7 @@ export async function drawPlace(el) {
     ${placed.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Arrangement no</th><th>Distributor</th><th>Area</th><th>Invoice / Order ID</th><th class="num">Meds</th><th>Started</th><th>Placed</th><th>Took</th><th>By</th><th>Delivery</th><th></th></tr>
       ${placed.map((o) => `<tr class="prow" data-o="${o.id}"><td><b>${esc(o.arr_no || '')}</b></td><td>${esc(o.distributor || '')}</td><td>${esc(areaName(o.warehouse_id))}</td><td>${esc(o.invoice_no || '—')}</td><td class="num">${o.lines}</td>
         <td>${hm(o.started_at)}</td><td>${hm(o.placed_at)}</td><td>${o.started_at ? dur((Date.parse(o.placed_at) - Date.parse(o.started_at)) / 60000) : ''}</td><td>${esc(o.by_name || '')}</td>
-        <td>${o.delivery === 'direct' ? 'Distributor direct' : o.delivery === 'porter' ? `Porter: ${esc(o.porter || '')}` : esc(o.pilot || '')}</td>
+        <td>${o.delivery === 'direct' ? 'Distributor direct' : o.delivery === 'porter' ? `Porter: ${esc(o.porter || '')}` : o.pilot ? esc(o.pilot) : '<span class="chip warn small">Open — for delivery boys</span>'}</td>
         <td>${o.delivery === 'direct' ? '' : `<button class="btn ghost small" data-wa="${o.id}">${o.delivery === 'pilot' ? '💬 WhatsApp' : 'Copy message'}</button>`}</td></tr>
         ${S.openRow === o.id ? `<tr><td colspan="11" class="small">${(o.items || []).map((i) => `${esc(i.order_no)} · ${esc(i.customer || '')} · ${esc(i.item)} ×${fmtNum(i.qty)}`).join('<br>')}</td></tr>` : ''}`).join('')}</table></div>`
       : '<p class="muted small">No distributor orders placed yet today.</p>'}`;
@@ -218,7 +219,7 @@ export async function drawPlace(el) {
     const morning = S.deliv !== 'direct' && S.when === 'morning';
     try {
       const r = await call('ops_place', { p_warehouse_id: Number(S.area), p_distributor_id: d.id, p_started: S.started, p_invoice: S.invoice,
-        p_via: S.via, p_delivery: S.deliv, p_pilot: S.deliv === 'pilot' ? S.pilot : null, p_porter: S.porter, p_lines: pick });
+        p_via: S.via, p_delivery: S.deliv === 'open' ? 'pilot' : S.deliv, p_pilot: S.deliv === 'pilot' ? S.pilot : null, p_porter: S.porter, p_lines: pick });
       if (r.taken) {
         r.taken.forEach((x) => S.tick.delete(x.id));
         await confirmBox({ title: 'Already done by someone else', ok: 'OK', cancel: 'Close',

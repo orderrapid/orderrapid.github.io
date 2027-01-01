@@ -138,7 +138,8 @@ async function checkAlerts() {
   try {
     const ls = await loadBoard(null, 0);
     const back = new Map();
-    ls.filter((l) => l.status === 'open' && l.stage === 5 && l.pickup_id && !l.pilot_id && !l.porter)
+    // no delivery boy: given back, or open for the delivery boys and not taken within the limit
+    ls.filter((l) => l.status === 'open' && l.stage === 5 && l.pickup_id && !l.pilot_id && !l.porter && !(l.pk_open_at && !l.given_back_at && minsSince(l.pk_open_at) < target('take_wait')))
       .forEach((l) => { if (!back.has(l.pickup_id)) back.set(l.pickup_id, []); back.get(l.pickup_id).push(l); });
     const onPk = (location.hash.replace(/^#\/?/, '').split('?')[0]) === 'pickups';
     // warehouse said "Not received" (not handed again, not received) · distributor's own delivery 2 h past the promised time
@@ -148,9 +149,10 @@ async function checkAlerts() {
     const phoneOf = (name) => (ops.pilots.find((p) => p.name === name) || {}).mobile || '';
     const meds = (g) => `${g.length} med${g.length > 1 ? 's' : ''}`;
     const parts = [];
-    if (back.size) parts.push(`<div class="gbalert"><b>⚠ ${back.size} pickup${back.size > 1 ? 's' : ''} given back — reassign</b>
+    const notTaken = [...back.values()].filter((g) => g[0].pk_open_at && !g[0].given_back_at).length;
+    if (back.size) parts.push(`<div class="gbalert"><b>⚠ ${back.size} pickup${back.size > 1 ? 's' : ''} ${notTaken === back.size ? 'not taken by any delivery boy' : notTaken ? 'given back / not taken' : 'given back'} — assign someone</b>
       ${[...back.values()].slice(0, 5).map((g) => { const l = g[0];
-        return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(l.dist_name || '')} · ${esc(areaName(l.warehouse_id))} · ${meds(g)} — given back by <b>${esc(l.given_back_by || '')}</b>${l.given_back_at ? ` ${hm(l.given_back_at)} (${dur(minsSince(l.given_back_at))} ago)` : ''}${l.give_back_reason ? ` · ${esc(l.give_back_reason)}` : ''}</div>`; }).join('')}
+        return `<div class="gbrow">${esc(l.arr_no || '')} · ${esc(l.dist_name || '')} · ${esc(areaName(l.warehouse_id))} · ${meds(g)} — ${l.pk_open_at && !l.given_back_at ? `open ${dur(minsSince(l.pk_open_at))}, nobody took it` : `given back by <b>${esc(l.given_back_by || '')}</b>`}${l.given_back_at ? ` ${hm(l.given_back_at)} (${dur(minsSince(l.given_back_at))} ago)` : ''}${l.give_back_reason ? ` · ${esc(l.give_back_reason)}` : ''}</div>`; }).join('')}
       ${back.size > 5 ? `<div class="gbrow">+ ${back.size - 5} more</div>` : ''}
       ${onPk ? '' : '<a class="btn small" href="#/pickups">Reassign now</a>'}</div>`);
     if (nr.size) parts.push(`<div class="gbalert"><b>❌ ${nr.size} bill${nr.size > 1 ? 's' : ''} NOT received at the warehouse</b>

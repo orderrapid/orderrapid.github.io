@@ -142,12 +142,13 @@ const TKEYS = [['order', 'Place order (after it comes in)'], ['inform', 'Tell cu
   ['putaway', 'Put away (after Rio entry)'], ['call', 'Call customer (after ready)'],
   ['grn', 'Stock bill: GRN in Rio (after received)'], ['sputaway', 'Stock bill: put away (after GRN)'], ['eta_hour', '"Same day" means received by this hour (0–23, e.g. 21 = 9 pm)'],
   ['pilot_wait', 'Delivery boy waiting for more orders (max, then asked to go to warehouse)'], ['carry_max', 'Delivery boy carrying medicines (max, then red for office)'],
-  ['billcheck', 'Bill check by purchase before the delivery boy leaves (max wait)']];
+  ['billcheck', 'Bill check by purchase before the delivery boy leaves (max wait)'],
+  ['take_wait', 'New pickup not taken by any delivery boy (then red for office)']];
 export async function drawSettings(el) {
   const s = ops.settings, t = s.targets || {}, ph = s.store_phone || {};
   el.innerHTML = `<div class="ohdr"><h2>Settings</h2></div>
     <div class="card"><h3>Target times (minutes)</h3>
-      <div class="grid2">${TKEYS.map(([k, l]) => `<label class="field"><span>${l}</span><input type="number" min="1" data-t="${k}" value="${t[k] ?? ({ pilot_wait: 20, carry_max: 120, billcheck: 10 }[k] ?? '')}"></label>`).join('')}</div>
+      <div class="grid2">${TKEYS.map(([k, l]) => `<label class="field"><span>${l}</span><input type="number" min="1" data-t="${k}" value="${t[k] ?? ({ pilot_wait: 20, carry_max: 120, billcheck: 10, take_wait: 15 }[k] ?? '')}"></label>`).join('')}</div>
       <button class="btn primary" id="st">Save targets</button></div>
     <div class="card"><h3>Go-live date</h3><p class="muted small">Rio lines created before this date are not imported.</p>
       <input type="date" id="gl" value="${esc(s.go_live || '')}"> <button class="btn" id="sg">Save</button></div>
@@ -191,11 +192,14 @@ async function drawLocations(box, save) {
     <td>${st(x)}</td><td class="nowrap"><button class="btn small" data-sv="${k}:${x.id}">${x.ok ? 'Save' : x.lat != null ? '✔ Confirm' : 'Save'}</button>${x.lat != null ? ` <a class="small" target="_blank" rel="noopener" href="https://maps.google.com/?q=${x.lat},${x.lng}">map</a>` : ''}</td></tr>`;
   const notSet = d.distributors.filter((x) => !x.ok).length + d.warehouses.filter((x) => !x.ok).length;
   box.innerHTML = `<h3>Locations — distributors &amp; warehouses</h3>
-    <p class="muted small">The delivery boy's "Reached", "Picked up" and "Handed to warehouse" must be within the allowed range of these spots. Type latitude, longitude — or paste a Google Maps link. ⚠ "not checked" = learnt from an earlier tap; check the map and confirm. Distributors without a spot are allowed but marked "spot not set".</p>
+    <p class="muted small">When <b>Location required</b> is on, the delivery boy's "Reached", "Picked up" and "Handed to warehouse" must be within the allowed range of these spots. Type latitude, longitude — or paste a Google Maps link. ⚠ "not checked" = learnt from an earlier tap; check the map and confirm. Distributors without a spot are allowed but marked "spot not set".</p>
+    <div class="row"><label class="field inline"><input type="checkbox" id="greq" ${ops.settings.geo_required === true ? 'checked' : ''}>
+      <span><b>Location required</b> for delivery boys (off: taps are never blocked; the location is still saved when the phone gives it)</span></label></div>
     <div class="row"><label class="field inline"><span>Allowed range (m)</span><input type="number" id="gr" min="50" max="2000" step="10" value="${d.radius}" style="width:90px"></label><button class="btn" id="grs">Save range</button>
       ${notSet ? `<span class="chip warn">${notSet} not set / not checked</span>` : '<span class="chip ok">All set</span>'}</div>
     <div class="scroll"><table class="tbl compact"><tr><th>Warehouse</th><th>Latitude, longitude</th><th></th><th></th></tr>${d.warehouses.map((x) => row('wh', x)).join('')}
       <tr><th>Distributor</th><th></th><th></th><th></th></tr>${d.distributors.map((x) => row('dist', x)).join('') || '<tr><td colspan="4" class="muted">No distributor used for pickups yet</td></tr>'}</table></div>`;
+  $('#greq', box).onchange = async (e) => { await save('geo_required', e.target.checked); };
   $('#grs', box).onclick = async () => { const r = Math.round(Number($('#gr', box).value)); if (!(r >= 50 && r <= 2000)) return toast('Range must be 50 to 2000 m', 'error'); await save('geo_radius', r); };
   $$('[data-sv]', box).forEach((b) => (b.onclick = async () => {
     const [k, id] = b.dataset.sv.split(':'), inp = $(`.ll[data-k="${k}"][data-id="${id}"]`, box), v = parseLatLng(inp.value);

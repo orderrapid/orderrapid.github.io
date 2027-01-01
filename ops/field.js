@@ -236,15 +236,16 @@ export async function stockList(el, area, reload, part, arrLines = []) {
   const P = (k) => !part || part === k;
   el.innerHTML = `${P('bill') ? `${part ? '' : `<h3 class="sub">Bill upload in Rio (${up.length})</h3>`}${up.map((b) => card(b, 'upload')).join('') || '<p class="empty">No regular bill waiting for upload.</p>'}` : ''}
     ${P('put') ? `${part ? '' : `<h3 class="sub">Put away (${put.length})</h3>`}${put.map((b) => card(b, 'putaway')).join('') || '<p class="empty">No regular bill to put away.</p>'}` : ''}
-    ${P('recv') ? `<h3 class="sub">Expected from distributors (${d.expected.length})</h3>
+    ${P('recv') ? `    <div class="ocard"><div class="ohead"><b>🧾 Bill without an app order (any distributor)</b><span class="muted small">not in the list? type the full name — it gets added</span></div>
+      <div class="ofoot"><input id="sod" list="sodl" placeholder="Distributor name"><datalist id="sodl">${ops.distributors.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
+        ${isOffice() || !ops.me.area ? `<select id="sow">${ops.warehouses.map((w) => opt(w.id, w.name, area)).join('')}</select>` : myAreas().length > 1 && !area ? `<select id="sow"><option value="">Which area?</option>${myAreas().map((a) => opt(a, areaName(a), '')).join('')}</select>` : ''}
+        <label class="btn wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="other" hidden></label></div></div>
+    <h3 class="sub">Expected from distributors (${d.expected.length})</h3>
     ${d.expected.map((x) => `<div class="ocard"><div class="ohead"><div><b>${esc(x.dist || '')}</b> <span class="muted small">${esc(areaName(x.warehouse_id))}</span></div>
         ${x.due ? `<span class="chip ${Date.parse(x.due) < Date.now() ? 'bad' : ''}">${Date.parse(x.due) < Date.now() ? 'Late' : 'Due'} ${hm(x.due)}</span>` : ''}</div>
       <div class="muted small" style="padding:0 12px">${x.orders} order(s) · ${fmtNum(x.meds)} medicines · ordered ${hm(x.first_at)} by ${esc(x.by || '')}</div>
       <div class="ofoot"><label class="btn primary wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="${x.distributor_id}" data-wh="${x.warehouse_id}" hidden></label></div></div>`).join('') || '<p class="empty">No open order waiting for delivery.</p>'}
-    <div class="ocard"><div class="ohead"><b>Bill from another distributor</b></div>
-      <div class="ofoot"><input id="sod" list="sodl" placeholder="Distributor name"><datalist id="sodl">${ops.distributors.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
-        ${isOffice() || !ops.me.area ? `<select id="sow">${ops.warehouses.map((w) => opt(w.id, w.name, area)).join('')}</select>` : myAreas().length > 1 && !area ? `<select id="sow"><option value="">Which area?</option>${myAreas().map((a) => opt(a, areaName(a), '')).join('')}</select>` : ''}
-        <label class="btn wide cam">📷 Receive bill — take photo<input type="file" accept="image/*" capture="environment" data-srcv="other" hidden></label></div></div>` : ''}
+` : ''}
     ${P('put') ? `<h3 class="sub">Put away today (${done.length})</h3>
     ${done.length ? `<div class="scroll"><table class="tbl compact"><tr><th>Distributor</th><th>Bill</th><th>Received</th><th>Upload</th><th>Put away</th></tr>
       ${done.map((b) => `<tr><td>${esc(b.dist || '')}</td><td>${esc(b.bill_no)}</td><td>${hm(b.received_at)} ${esc(b.received_by || '')}</td><td>${hm(b.upload_start)}–${hm(b.upload_end)} ${esc(b.upload_by || '')}</td><td>${hm(b.putaway_start)}–${hm(b.put_away_at)}</td></tr>`).join('')}</table></div>` : '<p class="muted small">None yet.</p>'}` : ''}`;
@@ -253,8 +254,15 @@ export async function stockList(el, area, reload, part, arrLines = []) {
   $$('[data-srcv]', el).forEach((inp) => (inp.onchange = async () => {
     let dist = inp.dataset.srcv, wh = inp.dataset.wh;
     if (dist === 'other') {
-      const n = ($('#sod', el).value || '').trim().toLowerCase(), dd = ops.distributors.find((x) => x.name.toLowerCase() === n);
-      if (!dd) { inp.value = ''; return toast('Choose the distributor from the list first', 'error'); }
+      const typed = ($('#sod', el).value || '').trim(), n = typed.toLowerCase();
+      let dd = ops.distributors.find((x) => x.name.toLowerCase() === n);
+      if (!typed) { inp.value = ''; return toast('Type the distributor name first', 'error'); }
+      if (!dd) {   // not in the list: add it (Admin confirms or merges it later)
+        if (!(await confirmBox({ title: 'New distributor?', ok: 'Yes, add it', cancel: 'No, let me choose',
+          html: `<p><b>${esc(typed)}</b> is not in the distributor list.</p><p class="small">Check the spelling on the bill. It will be added and Admin will check it.</p>` }))) { inp.value = ''; return; }
+        try { const id = await call('ops_add_distributor', { p_name: typed }); dd = ops.distributors.find((x) => x.id === id) || { id, name: typed }; if (!ops.distributors.some((x) => x.id === id)) ops.distributors.push(dd); }
+        catch (e) { inp.value = ''; return toast(e.message, 'error'); }
+      }
       dist = dd.id; wh = $('#sow', el) ? $('#sow', el).value : (area || ops.me.area);
     }
     if (!wh) { inp.value = ''; return toast('Choose the area', 'error'); }
@@ -393,17 +401,20 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
   const pk = [...groups.entries()].sort((a, b) => (nobody(b[1][0]) - nobody(a[1][0])) || (Date.parse(a[1][0].assigned_at) - Date.parse(b[1][0].assigned_at)));
   el.innerHTML = pk.map(([id, ls]) => {
     const l0 = ls[0], open = openPk.has(id), none = nobody(l0);
-    const who = none ? `<span class="chip bad">No delivery boy — reassign</span>` : esc(l0.pilot_name || (l0.porter ? `Porter: ${l0.porter}` : ''));
-    return `<div class="pkrow ${lateBy(l0) > 0 || none ? 'late' : ''} ${open ? 'open' : ''}">
+    const waiting = none && l0.pk_open_at && !l0.given_back_at;   // left open for the delivery boys
+    const late = waiting && minsSince(l0.pk_open_at) >= target('take_wait');
+    const who = waiting ? `<span class="chip ${late ? 'bad' : 'warn'}">Waiting for a delivery boy · ${dur(minsSince(l0.pk_open_at))}</span>`
+      : none ? `<span class="chip bad">No delivery boy — reassign</span>` : esc(l0.pilot_name || (l0.porter ? `Porter: ${l0.porter}` : ''));
+    return `<div class="pkrow ${lateBy(l0) > 0 || (none && (!waiting || late)) ? 'late' : ''} ${open ? 'open' : ''}">
       <div class="pkhead" data-tog="${id}"><b>${esc(l0.arr_no || `Pickup ${id}`)}</b>
         <span class="muted small">${esc(l0.dist_name || distName(l0.distributor_id) || '')} · ${ls.length} med${ls.length > 1 ? 's' : ''}${office ? ` · ${who}` : ''}</span>
         ${l0.o_reached_at ? `<span class="chip info">At distributor ${dur(minsSince(l0.o_reached_at))}</span>` : pkChip(l0)}<span class="caret">${open ? '▾' : '›'}</span></div>
-      ${office && none ? `<div class="muted small" style="padding:0 12px 8px">Given back by ${esc(l0.given_back_by || '')} ${hm(l0.given_back_at)}${l0.give_back_reason ? ` — ${esc(l0.give_back_reason)}` : ''}</div>` : ''}
+      ${office && none && l0.given_back_at ? `<div class="muted small" style="padding:0 12px 8px">Given back by ${esc(l0.given_back_by || '')} ${hm(l0.given_back_at)}${l0.give_back_reason ? ` — ${esc(l0.give_back_reason)}` : ''}</div>` : ''}
       ${open ? `<div class="pkbody"><div class="muted small">${l0.invoice_no ? `Invoice <b>${esc(l0.invoice_no)}</b> · ` : ''}for ${esc(areaName(l0.warehouse_id))} · given ${hm(l0.assigned_at)}</div>
         ${ls.map((l) => lineRow(l, `<span class="muted small">#${esc(l.order_no)}</span>`)).join('')}
         ${office && (l0.pk_log || []).length ? `<div class="muted small">${l0.pk_log.map((g) => `${hm(g.at)} ${esc(g.action)}${g.from ? ` from ${esc(g.from)}` : ''}${g.to ? ` to ${esc(g.to)}` : ''}${g.note ? ` (${esc(g.note)})` : ''} — ${esc(g.by || '')}`).join('<br>')}</div>` : ''}
         ${l0.o_reached_at ? `<div class="note small">📍 Reached ${hm(l0.o_reached_at)} · waiting ${dur(minsSince(l0.o_reached_at))}</div>` : ''}
-        <div class="ofoot row wrap">${office ? `<button class="btn" data-re="${id}">${none ? 'Reassign' : 'Change delivery boy'}</button>`
+        <div class="ofoot row wrap">${office ? `<button class="btn" data-re="${id}">${waiting ? 'Assign someone' : none ? 'Reassign' : 'Change delivery boy'}</button>`
           : `<button class="btn" data-gb="${id}">Can't pick up — give back</button>`}
           ${none ? '' : !l0.o_reached_at && !office ? `<button class="btn primary" data-rch="${id}">📍 Reached distributor</button>` : office ? `${!l0.o_reached_at ? `<button class="btn" data-rch="${id}">📍 Mark reached (for him)</button>` : ''}${l0.o_billchk_at && !l0.o_check_result ? `<button class="btn" data-bcp="${l0.place_id}">🧾 Check bill</button>` : ''}<button class="btn primary" data-pk="${id}">Picked up (for him)</button>` : billStep(l0, id)}</div></div>` : ''}
     </div>`;
@@ -425,7 +436,7 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
     catch (e) { b.disabled = false; const m = String(e.message || ''); if (m.includes('BILL_WAIT|')) toast(`Wait for the purchase check — ${m.split('BILL_WAIT|')[1]} min more`, 'error'); else geoFail(e); }
   }));
   $$('[data-gb]', el).forEach((b) => (b.onclick = () => {
-    const w = modal(`<h3>Can't pick up?</h3><p class="small">It goes back to the manager to give to someone else.</p>
+    const w = modal(`<h3>Can't pick up?</h3><p class="small">It goes back to <b>New pickups</b> for the other delivery boys to take, and the office sees it.</p>
       <label class="field"><span>Reason</span><select id="gr"><option value="">Choose…</option>${GIVE_BACK.map((r) => opt(r, r)).join('')}</select></label>
       <label class="field"><span>Note (optional)</span><input id="gn"></label>
       <div class="modal-actions"><button class="btn ghost" data-x="no">Cancel</button><button class="btn primary" data-x="yes">Give back</button></div>`);
@@ -436,7 +447,7 @@ export function pickupList(el, lines, reload, { office = false } = {}) {
       const r = $('#gr', w).value; if (!r) return toast('Choose the reason', 'error');
       const reason = r + ($('#gn', w).value.trim() ? ` — ${$('#gn', w).value.trim()}` : '');
       try {
-        await call('ops_give_back', { p_pickup: Number(b.dataset.gb), p_reason: reason }); w.remove(); toast('Given back to the manager');
+        await call('ops_give_back', { p_pickup: Number(b.dataset.gb), p_reason: reason }); w.remove(); toast('Given back — the other delivery boys can take it now');
         // tell the manager on WhatsApp too (choose the contact in WhatsApp)
         const g = groups.get(Number(b.dataset.gb)) || [], l0 = g[0] || {};
         const msg = `⚠ Pickup given back — please reassign\n${l0.arr_no || ''} · ${l0.dist_name || distName(l0.distributor_id) || ''} · ${areaName(l0.warehouse_id)}\n${g.map((l) => `• ${l.item_name} ×${fmtNum(l.qty)}`).join('\n')}\nReason: ${reason}\n— ${ops.me.name}`;
@@ -698,6 +709,47 @@ function ring() {
   try { navigator.vibrate?.([300, 120, 300]); } catch { /* no vibration */ }
 }
 const seenKey = () => `rio-seen-pickups-${ops.me.id}`;
+// "New pickups": orders left open by the purchase team — every delivery boy sees them, the first to tap gets them.
+// Pickups of the same distributor come as one card (one trip).
+async function openPickups(box, reload) {
+  if (!box) return;
+  let d;
+  try { d = await call('ops_open_pickups'); } catch { box.innerHTML = ''; return; }
+  const open = d.open || [], boys = d.boys || [];
+  const load = boys.map((b) => `<span class="${String(b.id) === String(ops.me.id) ? 'me' : ''}">${esc(b.name)}: ${b.to_pick} to pick · ${b.carrying} carrying</span>`).join(' · ');
+  // ring when a new one appears
+  const k = `rio-seen-open-${ops.me.id}`, ids = open.map((x) => String(x.id));
+  let seen = null; try { seen = JSON.parse(localStorage.getItem(k) || 'null'); } catch { seen = null; }
+  if (seen && ids.some((x) => !seen.includes(x))) ring();
+  try { localStorage.setItem(k, JSON.stringify(ids)); } catch { /* ignore */ }
+  if (!open.length) { box.innerHTML = `<h3 class="sub">🆕 New pickups</h3><p class="empty small">No new pickups right now.</p>${load ? `<div class="boysload small muted">Now: ${load}</div>` : ''}`; return; }
+  const byDist = new Map();
+  open.forEach((x) => { if (!byDist.has(x.distributor_id)) byDist.set(x.distributor_id, []); byDist.get(x.distributor_id).push(x); });
+  box.innerHTML = `<h3 class="sub">🆕 New pickups — take one (${byDist.size})</h3>
+    <div class="boysload small muted">Now: ${load}</div>
+    ${[...byDist.values()].map((g) => {
+      const first = g.reduce((a, x) => (Date.parse(x.open_at) < Date.parse(a.open_at) ? x : a), g[0]);
+      const meds = g.reduce((s, x) => s + Number(x.meds || 0), 0);
+      const whs = {}; g.forEach((x) => { whs[x.wh] = (whs[x.wh] || 0) + 1; });
+      const morning = g.some((x) => x.pick_from && Date.parse(x.pick_from) > Date.now());
+      const back = g.filter((x) => x.given_back_by).map((x) => x.given_back_by);
+      return `<div class="newpk-card">
+        <div><b>${esc(first.dist)}</b> · ${g.length} order${g.length > 1 ? 's' : ''} · ${meds} med${meds > 1 ? 's' : ''}</div>
+        <div class="small">For: ${Object.entries(whs).map(([w, n]) => `${esc(w)}${n > 1 ? ` (${n})` : ''}`).join(', ')} · ${esc(g.map((x) => x.arr).filter(Boolean).join(', '))}</div>
+        <div class="small muted">${back.length ? `Given back by ${esc([...new Set(back)].join(', '))} ${hm(first.open_at)}` : `Placed ${hm(first.open_at)}${first.by ? ` by ${esc(first.by)}` : ''}`} (${dur(minsSince(first.open_at))} ago)${morning ? ' · <b>pick up tomorrow morning (from 9 am)</b>' : ''}</div>
+        <button class="btn primary" data-take="${g.map((x) => x.id).join(',')}">✋ I'll take it</button></div>`; }).join('')}`;
+  $$('[data-take]', box).forEach((b) => (b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Taking…';
+    try {
+      const r = await call('ops_take_pickups', { p_ids: b.dataset.take.split(',').map(Number) });
+      toast(r.missed ? `Taken ${r.taken} — ${r.missed} already taken by someone else` : 'Taken — it is in "My pickups" now');
+    } catch (e) {
+      const m = String(e.message || '');
+      toast(m.includes('TAKEN|') ? `${m.split('TAKEN|')[1]} already took it` : m, 'error');
+    }
+    reload();
+  }));
+}
 const movers = (lines) => {
   const m = new Map();
   lines.filter((l) => l.status === 'open' && l.stage === 5 && l.pilot_id && !l.pk_picked_at).forEach((l) => m.set(String(l.pilot_id), l.pilot_name));
@@ -717,8 +769,8 @@ export async function drawPilot(el) {
   el.innerHTML = `<div class="ohdr"><h2>${office ? 'Pickups' : 'My pickups'}</h2><button class="btn ghost small" id="rf">Refresh</button></div>
     ${office && mv.length ? `<div class="calling"><b>Move all of</b><select id="mf">${mv.map(([id, n]) => opt(id, n)).join('')}</select><b>to</b>
       <select id="mt"><option value="">Choose…</option>${pilotOpts('')}</select><button class="btn" id="mgo">Move + WhatsApp</button></div>` : ''}
-    <div id="pst"></div><div id="inc"></div>${office ? '<div id="bnow"></div>' : ''}
-    <h3 class="sub">To pick up</h3><div id="pl"></div>
+    <div id="pst"></div><div id="inc"></div>${office ? '<div id="bnow"></div>' : '<div id="newpk"></div>'}
+    <h3 class="sub">${office ? 'To pick up' : 'My pickups — to pick up'}</h3><div id="pl"></div>
     <h3 class="sub">Carrying to warehouse</h3><div id="cl"></div>
     <h3 class="sub">Picked up today (${new Set(done.map((l) => l.pickup_id ?? l.id)).size})</h3>
     <div class="muted small">${done.map((l) => `${esc(l.arr_no || '')} ${esc(l.item_name)} ×${fmtNum(l.picked_qty)} · ${hm(l.picked_at)}`).join('<br>') || '—'}</div>`;
@@ -731,6 +783,7 @@ export async function drawPilot(el) {
     ring();
   }
   if (!office) incomingList($('#inc', el), lines, reload);
+  if (!office) openPickups($('#newpk', el), reload);
   if (!office) myStatus($('#pst', el), reload); else boysNow($('#bnow', el), reload);
   pickupList($('#pl', el), lines, reload, { office });
   carryList($('#cl', el), lines, reload, { office });

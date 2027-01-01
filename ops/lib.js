@@ -23,7 +23,7 @@ export const distName = (id) => ops.distributors.find((d) => String(d.id) === St
 export const pilotName = (id) => ops.pilots.find((p) => String(p.id) === String(id))?.name || '';
 // a warehouse person's areas (first = main)
 export const myAreas = () => (ops.me?.areas?.length ? ops.me.areas : ops.me?.area ? [ops.me.area] : []);
-export const target = (k) => Number(ops.settings?.targets?.[k] ?? ({ pilot_wait: 20, carry_max: 120, billcheck: 10 }[k] ?? 60));
+export const target = (k) => Number(ops.settings?.targets?.[k] ?? ({ pilot_wait: 20, carry_max: 120, billcheck: 10, take_wait: 15 }[k] ?? 60));
 
 // what each step waits for (ops_lines.stage)
 export const STAGE = {
@@ -106,7 +106,11 @@ export function promise(l) {
 export function attention(l) {
   const out = [];
   if (l.problem) out.push(l.problem === 'pickup short' ? `Pickup short${l.pickup_short ? ` (${fmtNum(l.pickup_short)})` : ''}` : `Problem: ${l.problem}`);
-  if (l.status === 'open' && l.stage === 5 && l.pickup_id && !l.pilot_id && !l.porter) out.push(`No delivery boy — reassign${l.give_back_reason ? ` (${l.give_back_reason})` : ''}`);
+  if (l.status === 'open' && l.stage === 5 && l.pickup_id && !l.pilot_id && !l.porter) {
+    // open for the delivery boys to take: only a problem once nobody took it within the limit
+    if (l.pk_open_at && minsSince(l.pk_open_at) < target('take_wait')) out.push('Waiting for a delivery boy to take it');
+    else out.push(`No delivery boy — ${l.pk_open_at && !l.given_back_at ? `not taken in ${dur(minsSince(l.pk_open_at))} — assign` : 'reassign'}${l.give_back_reason ? ` (${l.give_back_reason})` : ''}`);
+  }
   if (l.status === 'open' && l.handover_refused) out.push(`Hand-over: ${l.handover_refused}`);
   if (!l.in_rio && ['open', 'short'].includes(l.status) && l.stage < 9) out.push('Gone from Rio — check');
   if (l.status === 'short' && l.informed_at && l.customer_reply === 'no_reply') out.push('No reply — call again');

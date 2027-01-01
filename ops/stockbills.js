@@ -39,8 +39,10 @@ export async function drawStockBills(el) {
   const nt = r.not_tapped.filter((b) => !q || `${b.dist} ${b.bill_no}`.toLowerCase().includes(q));
   const orders = r.orders.filter((o) => !o.cancelled);
   orders.forEach((o) => { o._ot = onTime(o); });
+  const noOrder = (b) => b.kind === 'stock' && !(b.orders || []).length;   // received, but nobody placed the order in the app
   const TILES = [
     ['all', 'Bills received', bills.length],
+    ['noorder', 'Without an app order', bills.filter(noOrder).length, 'warn'],
     ['nt', 'Not tapped (in Rio only)', nt.length, 'bad'],
     ['after', 'Tapped after GRN', bills.filter((b) => b._chk.some((c) => c[1] === 'Tapped after GRN')).length, 'bad'],
     ['grn', 'GRN pending', bills.filter((b) => !b.grn_at && minsSince(b.received_at) > target('grn')).length, 'bad'],
@@ -51,6 +53,7 @@ export async function drawStockBills(el) {
   const judged = orders.filter((o) => o._ot && o._ot !== 'waiting');
   const ontimePct = judged.length ? Math.round((judged.filter((o) => o._ot === 'on time').length / judged.length) * 100) : null;
   let shown = bills;
+  if (F.tile === 'noorder') shown = bills.filter(noOrder);
   if (F.tile === 'after') shown = bills.filter((b) => b._chk.some((c) => c[1] === 'Tapped after GRN'));
   if (F.tile === 'grn') shown = bills.filter((b) => !b.grn_at && minsSince(b.received_at) > target('grn'));
   if (F.tile === 'draft') shown = bills.filter((b) => b.draft_at && !b.approved_at);
@@ -79,7 +82,7 @@ export async function drawStockBills(el) {
     const e = ex.get(k); e.orders++; (x.items || []).forEach((i) => { e.items++; e.qty += Number(i.qty) || 0; e.names.push(`${i.name} ×${fmtNum(i.qty)}`); }); });
 
   el.innerHTML = `<div class="ohdr"><h2>Stock bills</h2><button class="btn ghost small" id="rf">Refresh</button><button class="btn small" id="xl">⬇ Download Excel</button></div>
-    <div class="tiles">${TILES.map(([k, l, n, c]) => `<button class="tile ${(F.tile || 'all') === k ? 'on' : ''} ${c === 'bad' && n ? 'bad' : ''}" data-tile="${k}"><b>${fmtNum(n)}</b><span>${l}</span></button>`).join('')}
+    <div class="tiles">${TILES.map(([k, l, n, c]) => `<button class="tile ${(F.tile || 'all') === k ? 'on' : ''} ${c === 'bad' && n ? 'bad' : c === 'warn' && n ? 'warn' : ''}" data-tile="${k}"><b>${fmtNum(n)}</b><span>${l}${k === 'noorder' && bills.length ? ` (${Math.round((n / bills.length) * 100)}%)` : ''}</span></button>`).join('')}
       <div class="tile"><b>${ontimePct == null ? '—' : ontimePct + '%'}</b><span>Delivered on time (${judged.length} judged)</span></div></div>
     ${waiting.length ? `<div class="ocard xcheck"><div class="ohead"><b>📝 Bills on draft — waiting for approval (${waiting.length})</b><span class="muted small">approve in Rio, then tap Approved here</span></div>
       ${waiting.map((b) => `<div class="oline"><div class="oname"><b>${esc(b.dist || '')} ${esc(b.bill_no)}</b> <span class="muted small">${esc(areaName(b.warehouse_id))} · ${esc(b.draft_by || '')} · ${hm(b.draft_at)}</span>
@@ -96,7 +99,7 @@ export async function drawStockBills(el) {
     ${F.tile === 'nt' ? '' : `<div class="scroll"><table class="tbl compact ttab"><thead><tr><th>Area</th><th>Distributor</th><th>Bill no</th><th>Type</th><th>Ordered</th><th>Promised</th>
       <th>Received (tap)</th><th>Meds · ₹ · by</th><th>Bill upload</th><th>GRN in Rio</th><th>Put away</th><th>Check</th></tr></thead><tbody>
       ${shown.map((b) => `<tr data-b="${b.id}"><td>${esc(areaName(b.warehouse_id))}</td><td>${esc(b.dist || '')}</td><td><b>${esc(b.bill_no)}</b></td>
-        <td>${b.kind === 'arr' ? `<span class="chip small">${esc(b.arr_no || 'Arrangement')}</span>` : 'Stock'}${(b.orders || []).some((o) => o.extra) ? ' <span class="chip warn small">+extra</span>' : ''}</td>
+        <td>${b.kind === 'arr' ? `<span class="chip small">${esc(b.arr_no || 'Arrangement')}</span>` : noOrder(b) ? 'Stock <span class="chip warn small">No app order</span>' : 'Stock'}${(b.orders || []).some((o) => o.extra) ? ' <span class="chip warn small">+extra</span>' : ''}</td>
         <td>${dt(b.ordered_at)}</td><td>${b.due ? `<span class="${Date.parse(b.received_at) > Date.parse(b.due) ? 'bad-text' : ''}">${dt(b.due)}</span>` : '—'}</td>
         <td>${dt(b.received_at)} <span class="muted small">${esc(b.received_by || '')}</span></td>
         <td class="small">${b.med_count ?? '—'} · ${b.amount ? `₹${fmtNum(Math.round(b.amount))}` : '—'}<div class="muted">${esc(b.delivery_by || b.brought_by || '')}</div></td>
@@ -149,7 +152,7 @@ export async function drawStockBills(el) {
     downloadExcel(`stock-bills-${F.from}${F.to !== F.from ? `-to-${F.to}` : ''}.xlsx`, {
       Bills: [['Area', 'Distributor', 'Bill no', 'Type', 'PO / AR', 'Ordered', 'Promised', 'Received', 'Received by', 'Medicines', 'Amount', 'Delivery by', 'Upload start', 'Upload end', 'Upload by', 'Upload (min)',
           'Upload work (min)', 'Draft reason', 'Draft items', 'Draft at', 'Approval from', 'Approved by', 'Recorded by', 'Approved at', 'GRN in Rio', 'Rio medicines', 'Rio amount', 'Put away start', 'Put away end', 'Put away by', 'Put away (min)', 'Cartons', 'Check'],
-        ...bills.map((b) => [areaName(b.warehouse_id), b.dist || '', b.bill_no, b.kind === 'arr' ? 'Arrangement' : 'Stock', [b.arr_no, ...(b.orders || []).map((o) => o.no)].filter(Boolean).join(', '),
+        ...bills.map((b) => [areaName(b.warehouse_id), b.dist || '', b.bill_no, b.kind === 'arr' ? 'Arrangement' : noOrder(b) ? 'Stock — no app order' : 'Stock', [b.arr_no, ...(b.orders || []).map((o) => o.no)].filter(Boolean).join(', '),
           t(b.ordered_at), t(b.due), t(b.received_at), b.received_by || '', b.med_count ?? '', b.amount ?? '', b.delivery_by || b.brought_by || '',
           t(b.upload_start), t(b.upload_end), b.upload_by || '', b.upload_end ? Math.round(mins(b.upload_start, b.upload_end)) : '',
           b.upload_min ?? '', b.draft_reason || '', b.draft_note || '', t(b.draft_at), b.approval_from === 'ho' ? 'Head office' : b.approval_from === 'manager' ? 'Manager' : '', b.approved_by || '', b.approval_recorded_by || '', t(b.approved_at),
