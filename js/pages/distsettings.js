@@ -3,7 +3,7 @@ import { sb, check, state } from '../db.js';
 import { esc, $, $$, toast, confirmBox, promptBox, fmtDate, todayISO } from '../ui.js';
 import { pausedNow, pauseLabel } from '../distopts.js';
 
-const COLS = 'id, name, merged_into, disc_pct, disc_approx, regular_only, priority, paused, paused_till, paused_reason, paused_by';
+const COLS = 'id, name, merged_into, disc_pct, disc_approx, regular_only, priority, paused, paused_till, paused_reason, paused_by, to_check, added_by, added_at';
 const REASONS = ['Credit limit', 'Payment due', 'Bad service', 'Other'];
 
 export async function drawDistSettings(box, { isAdmin, onChange = () => {} } = {}) {
@@ -24,7 +24,12 @@ export async function drawDistSettings(box, { isAdmin, onChange = () => {} } = {
     const rows = dists.filter((d) => shown.has(d.id))
       .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999) || a.name.localeCompare(b.name));
     const dis = isAdmin ? '' : 'disabled';
+    const newOnes = dists.filter((d) => d.to_check);
     box.innerHTML = `
+      ${newOnes.length ? `<div class="note warn"><b>Added by the warehouse — please check (${newOnes.length})</b>
+        <p class="small muted">Typed on a bill without an app order. If the spelling is right tap ✔ Correct; if it is another name of an existing distributor use <b>Merge distributors</b> on this page.</p>
+        ${newOnes.map((d) => `<div class="row" style="align-items:center;gap:8px"><b>${esc(d.name)}</b><span class="small muted">added by ${esc(d.added_by || '')}${d.added_at ? ` · ${fmtDate(d.added_at)}` : ''}</span>
+          ${isAdmin ? `<button class="btn small" data-okd="${d.id}">✔ Correct</button>` : ''}</div>`).join('')}</div>` : ''}
       <p class="muted small">Used on the Order Sheet to rank where to buy each medicine. <b>% off</b> = discount + scheme together.
         Leave the discount blank when it is not fixed — then <b>priority</b> decides the order (1 = first).
         <b>Regular only</b>: shown only for Fast / Average / Slow items (distributors that don't take returns).
@@ -45,6 +50,10 @@ export async function drawDistSettings(box, { isAdmin, onChange = () => {} } = {
         <select id="dsAdd"><option value="">Choose…</option>${dists.filter((d) => !shown.has(d.id)).map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></label>
         <button class="btn small" id="dsNew">+ New distributor</button></div>` : ''}`;
     if (!isAdmin) return;
+    $$('[data-okd]', box).forEach((b) => (b.onclick = async () => {
+      try { await sb.from('distributors').update({ to_check: false }).eq('id', Number(b.dataset.okd)).then(check); dists.find((d) => d.id === Number(b.dataset.okd)).to_check = false; toast('Confirmed'); draw(); }
+      catch (e) { toast(e.message, 'error'); }
+    }));
     const save = async (id, patch, msg = 'Saved') => {
       try {
         await sb.from('distributors').update(patch).eq('id', id).then(check);
